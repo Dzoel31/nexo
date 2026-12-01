@@ -407,7 +407,7 @@ async def count_token(text_content: str) -> int:
         return _TOKEN_CACHE[text_hash]
 
     if text_hash in _INFLIGHT_TOKEN_REQUESTS:
-        return await _INFLIGHT_TOKEN_REQUESTS[text_hash]
+        return await asyncio.shield(_INFLIGHT_TOKEN_REQUESTS[text_hash])
 
     loop = asyncio.get_running_loop()
     future: asyncio.Future[int] = loop.create_future()

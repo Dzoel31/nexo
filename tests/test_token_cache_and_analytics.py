@@ -1,4 +1,6 @@
 import asyncio
+from collections import Counter, OrderedDict
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -164,30 +166,120 @@ async def test_token_counter_uses_character_estimate_after_tokenizer_download_fa
     assert "Token counter fallback selected" in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_token_lru_cache_and_single_flight():
-    # 1. Empty string count
-    c_empty = await count_token("")
-    assert c_empty == 0
-
-    # 2. Count sample text
-    text_a = "KSM AIoT Universitas Pembangunan Nasional Veteran Jakarta"
-    c_a1 = await count_token(text_a)
-    assert c_a1 > 0
-
-    # 3. Cache hit returns same value
-    c_a2 = await count_token(text_a)
-    assert c_a1 == c_a2
-
-    # 4. Concurrent single-flight deduplication
-    text_b = "Testing concurrent single flight tokenize deduplication with Nexo Bot"
-    results = await asyncio.gather(
-        count_token(text_b),
-        count_token(text_b),
-        count_token(text_b),
+@pytest.fixture
+async def isolated_token_backend(monkeypatch):
+    loop = asyncio.get_running_loop()
+    backend = SimpleNamespace(
+        calls=Counter(), started=asyncio.Event(), release=asyncio.Event(), blocked=set()
     )
-    assert results[0] == results[1] == results[2]
-    assert results[0] > 0
+
+    class FakeTokenizer:
+        def count_text(self, text):
+            backend.calls[text] += 1
+            if text in backend.blocked:
+                loop.call_soon_threadsafe(backend.started.set)
+                # Coordinate the real to_thread boundary without sleeps or network.
+                asyncio.run_coroutine_threadsafe(backend.release.wait(), loop).result(
+                    timeout=5
+                )
+            return 100 + len(text)
+
+    monkeypatch.setattr(token_counter, "_TOKEN_CACHE", OrderedDict())
+    monkeypatch.setattr(token_counter, "_INFLIGHT_TOKEN_REQUESTS", {})
+    monkeypatch.setattr(token_counter, "_TOKENIZERS", {"audit/fake": FakeTokenizer()})
+    monkeypatch.setattr(token_counter, "_TOKENIZER_LOAD_ERRORS", set())
+    monkeypatch.setattr(token_counter, "_MODEL_METADATA_RESOLVED", True)
+    monkeypatch.setattr(token_counter, "_RESOLVED_TOKENIZER_MODEL", "audit/fake")
+    monkeypatch.setattr(token_counter, "_MAX_CACHE_SIZE", 2)
+    try:
+        yield backend
+    finally:
+        backend.release.set()
+
+
+@pytest.mark.asyncio
+async def test_token_lru_cache_and_single_flight(isolated_token_backend):
+    backend = isolated_token_backend
+    assert await count_token("") == 0
+    assert backend.calls == {}
+    assert await count_token("a") == 101
+    assert await count_token("a") == 101
+    assert backend.calls == {"a": 1}
+
+    backend.blocked.add("shared")
+    leader = asyncio.create_task(count_token("shared"))
+    waiters = []
+    try:
+        await asyncio.wait_for(backend.started.wait(), timeout=3)
+        for _ in range(2):
+            joined = asyncio.Event()
+
+            async def join_shared(entered=joined):
+                entered.set()
+                return await count_token("shared")
+
+            waiters.append(asyncio.create_task(join_shared()))
+            await asyncio.wait_for(joined.wait(), timeout=3)
+        # A different key makes progress while the shared key is still blocked.
+        assert await asyncio.wait_for(count_token("different"), timeout=3) == 109
+        assert not leader.done()
+        assert backend.calls == {"a": 1, "shared": 1, "different": 1}
+        backend.release.set()
+        assert await asyncio.wait_for(asyncio.gather(leader, *waiters), timeout=3) == [
+            106,
+            106,
+            106,
+        ]
+    finally:
+        backend.release.set()
+        await asyncio.gather(leader, *waiters, return_exceptions=True)
+    assert backend.calls["shared"] == 1
+    assert await count_token("shared") == 106
+    assert backend.calls["shared"] == 1
+
+    # Capacity two: touching shared makes different the least recently used key.
+    assert await count_token("new") == 103
+    assert await count_token("shared") == 106
+    assert backend.calls["shared"] == 1
+    assert await count_token("different") == 109
+    assert backend.calls == {"a": 1, "shared": 1, "different": 2, "new": 1}
+
+
+@pytest.mark.asyncio
+async def test_cancelling_one_token_waiter_does_not_cancel_other_waiters(
+    isolated_token_backend,
+):
+    backend = isolated_token_backend
+    backend.blocked.add("shared")
+    leader = asyncio.create_task(count_token("shared"))
+    waiters = []
+    try:
+        await asyncio.wait_for(backend.started.wait(), timeout=3)
+        for _ in range(2):
+            joined = asyncio.Event()
+
+            async def join_shared(entered=joined):
+                entered.set()
+                return await count_token("shared")
+
+            waiters.append(asyncio.create_task(join_shared()))
+            await asyncio.wait_for(joined.wait(), timeout=3)
+        waiters[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiters[0]
+        backend.release.set()
+        results = await asyncio.wait_for(
+            asyncio.gather(leader, waiters[1], return_exceptions=True), timeout=3
+        )
+        assert results == [106, 106], (
+            "Cancelling one waiter must preserve the leader and surviving waiter"
+        )
+        assert backend.calls == {"shared": 1}
+        assert await count_token("shared") == 106
+        assert backend.calls == {"shared": 1}
+    finally:
+        backend.release.set()
+        await asyncio.gather(leader, *waiters, return_exceptions=True)
 
 
 @requires_postgres
