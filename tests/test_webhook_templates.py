@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 
+import pytest
 from jinja2 import Environment, FileSystemLoader
 
+from utils import gateway_server
 from utils.gateway_server import compact_markdown, should_send_event
 from utils.webhook_schemas import (
     PullRequestSchema,
@@ -212,7 +214,8 @@ def test_schema_validation_with_empty_homepage():
     assert model.repository.homepage is None
 
 
-def test_release_routing_action_released_vs_published():
+@pytest.mark.asyncio
+async def test_release_routing_action_released_vs_published(monkeypatch):
     """Verify that release routing drops 'published' and keeps 'released'."""
     from types import SimpleNamespace
 
@@ -227,15 +230,26 @@ def test_release_routing_action_released_vs_published():
     assert should_send_event("release", prereleased_event) is True
     assert should_send_event("release", other_event) is False
 
-    # 2. Verify channel destination logic for allowed actions
-    release_channel_id = 999111
-    devlogs_channel_id = 888222
-    target_channel_id = 777333
-
-    # 'released' routes to release-notes channel
-    action_released = "released"
-    if action_released == "released":
-        dest_released = release_channel_id or target_channel_id
-    else:
-        dest_released = target_channel_id or devlogs_channel_id
-    assert dest_released == release_channel_id
+    monkeypatch.setattr(
+        gateway_server.settings, "WEBHOOK_RELEASE_NOTES_CHANNEL_ID", 999111
+    )
+    monkeypatch.setattr(
+        gateway_server,
+        "load_projects_config",
+        lambda: {"ksm-aiot-upnvj/nexo": {"discord_channel_id": 777333}},
+    )
+    monkeypatch.setattr(
+        gateway_server, "_bot", SimpleNamespace(get_cog=lambda _: object())
+    )
+    monkeypatch.setattr(gateway_server, "save_webhook_payload", lambda *_: None)
+    data = json.loads(
+        (Path(__file__).parent / "fixtures/release_payload.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    jobs = []
+    await gateway_server._process_verified_webhook(
+        "release", "release-routing-test", data, jobs
+    )
+    assert len(jobs) == 1
+    assert jobs[0]["payload"]["target_channel_id"] == 999111
