@@ -184,3 +184,6 @@ credentials*
 *.json
 scripts*
 reports*
+
+# Temporary audit workspace; reports and evidence are kept in ../nexo-audit.
+/audit/
