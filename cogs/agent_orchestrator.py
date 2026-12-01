@@ -193,6 +193,8 @@ class AgentOrchestrator(commands.Cog):
                     if not is_expired:
                         try:
                             async with self._queue_status_lock:
+                                if isinstance(queue_item, QueuedLLMRequest):
+                                    queue_status_msg = queue_item.status_message
                                 if is_interaction:
                                     await ctx_obj.edit_original_response(
                                         content="*Nexo is thinking... 💭*"
@@ -417,11 +419,6 @@ class AgentOrchestrator(commands.Cog):
 
         position = self._queue_position_snapshot()
 
-        if position > 0:
-            await interaction.edit_original_response(
-                content=f"⏳ *Your question is currently queued at position #{position}. Please wait a moment!*"
-            )
-
         if not self._enqueue_request(
             QueuedLLMRequest(
                 context=interaction,
@@ -432,6 +429,13 @@ class AgentOrchestrator(commands.Cog):
             await interaction.edit_original_response(
                 content="⚠️ Nexo's request queue is full. Please try again shortly."
             )
+            return
+
+        if position > 0:
+            async with self._queue_status_lock:
+                await interaction.edit_original_response(
+                    content=f"⏳ *Your question is currently queued at position #{position}. Please wait a moment!*"
+                )
 
     @app_commands.command(
         name="summarize",
@@ -454,12 +458,6 @@ class AgentOrchestrator(commands.Cog):
             return
 
         position = self._queue_position_snapshot()
-        queued_text = (
-            f"⏳ Your summary is queued at position #{position}."
-            if position
-            else "🧠 Nexo is preparing a summary within its safe context budget..."
-        )
-        await interaction.edit_original_response(content=queued_text)
         if not self._enqueue_request(
             QueuedLLMRequest(
                 context=interaction,
@@ -472,6 +470,14 @@ class AgentOrchestrator(commands.Cog):
             await interaction.edit_original_response(
                 content="⚠️ Nexo's request queue is full. Please try again shortly."
             )
+            return
+        queued_text = (
+            f"⏳ Your summary is queued at position #{position}."
+            if position
+            else "🧠 Nexo is preparing a summary within its safe context budget..."
+        )
+        async with self._queue_status_lock:
+            await interaction.edit_original_response(content=queued_text)
 
     @summarize.error
     async def summarize_error(
@@ -872,28 +878,21 @@ class AgentOrchestrator(commands.Cog):
 
                 position = self._queue_position_snapshot()
 
-                if position > 0:
-                    queue_status_msg = await message.reply(
-                        f"⏳ *Your question is currently queued at position #{position}. Please wait a moment!*"
-                    )
-                else:
-                    queue_status_msg = None
-
-                if not self._enqueue_request(
-                    QueuedLLMRequest(
-                        context=message,
-                        prompt=final_prompt,
-                        queued_at=time.time(),
-                        status_message=queue_status_msg,
-                    )
-                ):
-                    full_message = (
+                request = QueuedLLMRequest(
+                    context=message,
+                    prompt=final_prompt,
+                    queued_at=time.time(),
+                )
+                if not self._enqueue_request(request):
+                    await message.reply(
                         "⚠️ Nexo's request queue is full. Please try again shortly."
                     )
-                    if queue_status_msg:
-                        await queue_status_msg.edit(content=full_message)
-                    else:
-                        await message.reply(full_message)
+                    return
+                if position > 0:
+                    async with self._queue_status_lock:
+                        request.status_message = await message.reply(
+                            f"⏳ *Your question is currently queued at position #{position}. Please wait a moment!*"
+                        )
 
             except Exception as tag_err:  # noqa: BLE001
                 logger.error("Failed to handle a mentioned message: %s", tag_err)
