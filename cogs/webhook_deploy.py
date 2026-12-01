@@ -66,6 +66,17 @@ def build_discord_view_from_components(
     return view if len(view.children) > 0 else None
 
 
+def without_route_mentions(payload: dict[str, Any]) -> dict[str, Any]:
+    """Copy a project announcement without its per-project ping settings."""
+    result = {
+        key: value for key, value in payload.items() if not key.startswith("_nexo_")
+    }
+    role_id = payload.get("_nexo_mention_role_id")
+    if role_id and isinstance(result.get("content"), str):
+        result["content"] = result["content"].replace(f"<@&{role_id}>", "").strip()
+    return result
+
+
 class WebhookDeployCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -76,16 +87,61 @@ class WebhookDeployCog(commands.Cog):
         payload: dict[str, Any],
         target_channel_id: int | None = None,
         fallback_to_devlogs: bool = True,
+        mention_mode: str | None = None,
+        mention_role_id: int | None = None,
     ):
         """Send notification via webhook URL or bot text channel."""
-        components_data = payload.get("components", [])
+        mention_mode = mention_mode or payload.get("_nexo_mention_mode")
+        mention_role_id = mention_role_id or payload.get("_nexo_mention_role_id")
+        message_payload = {
+            key: value for key, value in payload.items() if not key.startswith("_nexo_")
+        }
+        if mention_mode not in {None, "none", "role", "everyone"}:
+            logger.warning("Invalid mention mode; suppressing configured mentions")
+            mention_mode = "none"
+        if mention_mode == "role":
+            try:
+                mention_role_id = int(mention_role_id) if mention_role_id else None
+            except TypeError, ValueError:
+                mention_role_id = None
+            if mention_role_id is None:
+                mention_mode = "none"
+
+        content = str(message_payload.get("content", "") or "")
+        if mention_mode == "everyone":
+            content = f"@everyone\n{content}".strip()
+        message_payload["content"] = content
+
+        allowed_mentions = None
+        webhook_allowed_mentions = None
+        if mention_mode is not None:
+            if mention_mode == "everyone":
+                allowed_mentions = discord.AllowedMentions(
+                    everyone=True, roles=False, users=False, replied_user=False
+                )
+                webhook_allowed_mentions = {"parse": ["everyone"]}
+            elif mention_mode == "role":
+                allowed_mentions = discord.AllowedMentions(
+                    everyone=False,
+                    roles=[discord.Object(id=mention_role_id)],
+                    users=False,
+                    replied_user=False,
+                )
+                webhook_allowed_mentions = {
+                    "parse": [],
+                    "roles": [str(mention_role_id)],
+                }
+            else:
+                allowed_mentions = discord.AllowedMentions.none()
+                webhook_allowed_mentions = {"parse": []}
+
+        components_data = message_payload.get("components", [])
         view = build_discord_view_from_components(components_data)
 
         if target_channel_id:
             channel = self.bot.get_channel(target_channel_id)
             if channel:
-                content = payload.get("content", "")
-                embeds_data = payload.get("embeds", [])
+                embeds_data = message_payload.get("embeds", [])
                 discord_embeds = []
 
                 for emb in embeds_data:
@@ -96,11 +152,16 @@ class WebhookDeployCog(commands.Cog):
                         logger.error(f"Failed to parse embed dict: {e}")
 
                 if view:
-                    await channel.send(
-                        content=content, embeds=discord_embeds, view=view
-                    )
+                    send_kwargs = {
+                        "content": content,
+                        "embeds": discord_embeds,
+                        "view": view,
+                    }
                 else:
-                    await channel.send(content=content, embeds=discord_embeds)
+                    send_kwargs = {"content": content, "embeds": discord_embeds}
+                if allowed_mentions is not None:
+                    send_kwargs["allowed_mentions"] = allowed_mentions
+                await channel.send(**send_kwargs)
                 return
             else:
                 logger.warning(
@@ -116,7 +177,16 @@ class WebhookDeployCog(commands.Cog):
             try:
                 async with aiohttp.ClientSession() as session:  # noqa: SIM117
                     async with session.post(
-                        webhook_url, json=payload, timeout=10
+                        webhook_url,
+                        json={
+                            **message_payload,
+                            **(
+                                {"allowed_mentions": webhook_allowed_mentions}
+                                if webhook_allowed_mentions is not None
+                                else {}
+                            ),
+                        },
+                        timeout=10,
                     ) as resp:
                         if resp.status not in (200, 204):
                             raise RuntimeError(
@@ -135,8 +205,7 @@ class WebhookDeployCog(commands.Cog):
         if channel_id:
             channel = self.bot.get_channel(channel_id)
             if channel:
-                content = payload.get("content", "")
-                embeds_data = payload.get("embeds", [])
+                embeds_data = message_payload.get("embeds", [])
                 discord_embeds = []
 
                 for emb in embeds_data:
@@ -147,11 +216,16 @@ class WebhookDeployCog(commands.Cog):
                         logger.error(f"Failed to parse embed dict: {e}")
 
                 if view:
-                    await channel.send(
-                        content=content, embeds=discord_embeds, view=view
-                    )
+                    send_kwargs = {
+                        "content": content,
+                        "embeds": discord_embeds,
+                        "view": view,
+                    }
                 else:
-                    await channel.send(content=content, embeds=discord_embeds)
+                    send_kwargs = {"content": content, "embeds": discord_embeds}
+                if allowed_mentions is not None:
+                    send_kwargs["allowed_mentions"] = allowed_mentions
+                await channel.send(**send_kwargs)
             else:
                 raise RuntimeError(
                     f"Discord fallback channel {channel_id} is unavailable."
@@ -240,7 +314,7 @@ class WebhookDeployCog(commands.Cog):
                 devlogs_channel_id = int(settings.WEBHOOK_DEVLOGS_CHANNEL_ID)
                 if devlogs_channel_id and devlogs_channel_id != target_channel_id:
                     await self.send_discord_notification(
-                        announcement_payload,
+                        without_route_mentions(announcement_payload),
                         target_channel_id=devlogs_channel_id,
                     )
         except Exception as error:  # noqa: BLE001
@@ -287,7 +361,7 @@ class WebhookDeployCog(commands.Cog):
             devlogs_channel_id = int(settings.WEBHOOK_DEVLOGS_CHANNEL_ID)
             if devlogs_channel_id and devlogs_channel_id != target_channel_id:
                 await self.send_discord_notification(
-                    announcement_payload,
+                    without_route_mentions(announcement_payload),
                     target_channel_id=devlogs_channel_id,
                 )
 

@@ -24,6 +24,13 @@ from db.repositories.webhook_outbox import (
     get_webhook_outbox_counts,
 )
 from db.session import async_session
+from utils.github_project_config import (
+    get_unconfigured_repo_alert_channel_id,
+    normalize_repository,
+)
+from utils.github_project_config import (
+    load_projects_config as load_effective_projects_config,
+)
 from utils.github_webhook_delivery import claim_delivery, finish_delivery
 from utils.metrics import (
     HTTP_REQUEST_DURATION,
@@ -111,7 +118,6 @@ async def observe_http_requests(request: Request, call_next):
 
 # Jinja2 Template Loader
 TEMPLATES_DIR = Path("templates")
-PROJECTS_CONFIG_PATH = Path("config/projects.json")
 
 
 def compact_markdown(text: str) -> str:
@@ -165,13 +171,40 @@ def save_webhook_payload(event: str, payload: Any, delivery: str = "") -> Path:
 
 
 def load_projects_config() -> dict[str, Any]:
-    if PROJECTS_CONFIG_PATH.exists():
-        try:
-            with open(PROJECTS_CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Failed to load projects.json: {e}")
-    return {}
+    return load_effective_projects_config()
+
+
+def _has_discord_route(config: dict[str, Any] | None) -> bool:
+    if not isinstance(config, dict):
+        return False
+    try:
+        return int(config.get("discord_channel_id") or 0) > 0
+    except TypeError, ValueError:
+        return False
+
+
+def _project_config_for(
+    projects_config: dict[str, Any], repo_full_name: str
+) -> dict[str, Any]:
+    try:
+        repository = normalize_repository(repo_full_name)
+    except ValueError:
+        return {}
+    config = projects_config.get(repository, {})
+    return config if isinstance(config, dict) else {}
+
+
+def _without_route_mentions(message_payload: dict[str, Any]) -> dict[str, Any]:
+    """Copy a project notification without its project-specific mentions."""
+    result = {
+        key: value
+        for key, value in message_payload.items()
+        if not key.startswith("_nexo_")
+    }
+    role_id = message_payload.get("_nexo_mention_role_id")
+    if role_id and isinstance(result.get("content"), str):
+        result["content"] = result["content"].replace(f"<@&{role_id}>", "").strip()
+    return result
 
 
 async def read_limited_request_body(request: Request, max_bytes: int) -> bytes:
@@ -200,10 +233,7 @@ def is_configured_deployment_workflow(
 ) -> bool:
     repository = getattr(model, "repository", None)
     repo_full_name = getattr(repository, "full_name", "") or ""
-    repo_name = getattr(repository, "name", "") or ""
-    repo_config = projects_config.get(
-        repo_full_name, projects_config.get(repo_name, {})
-    )
+    repo_config = _project_config_for(projects_config, repo_full_name)
 
     if repo_config.get("deployment_mode") != "github_actions_status":
         return False
@@ -255,6 +285,8 @@ def should_send_event(
         return bool(
             getattr(model, "commits", None) or getattr(model, "head_commit", None)
         )
+    if event_name == "repository":
+        return getattr(model, "action", None) in {"created", "deleted"}
     return True
 
 
@@ -307,6 +339,8 @@ async def _dispatch_outbox_job(bot: commands.Bot, job: dict[str, Any]) -> None:
             payload["message"],
             target_channel_id=payload.get("target_channel_id"),
             fallback_to_devlogs=payload.get("fallback_to_devlogs", True),
+            mention_mode=payload.get("mention_mode"),
+            mention_role_id=payload.get("mention_role_id"),
         )
         return
     if job["job_type"] == "portainer_deployment":
@@ -548,6 +582,8 @@ async def _process_verified_webhook(
                     "message": message_payload,
                     "target_channel_id": target_channel_id,
                     "fallback_to_devlogs": fallback_to_devlogs,
+                    "mention_mode": message_payload.get("_nexo_mention_mode"),
+                    "mention_role_id": message_payload.get("_nexo_mention_role_id"),
                 },
             }
         )
@@ -575,9 +611,7 @@ async def _process_verified_webhook(
         repo_data = payload.get("repository", {}) or {}
         repo_full_name = repo_data.get("full_name", "")
         repo_name = repo_data.get("name", "")
-        repo_config = projects_config.get(
-            repo_full_name, projects_config.get(repo_name, {})
-        )
+        repo_config = _project_config_for(projects_config, repo_full_name)
 
         logger.info(f"GitHub ping event received: '{zen}' | delivery={delivery}")
 
@@ -589,14 +623,122 @@ async def _process_verified_webhook(
                     f'Quote: *"{zen}"*'
                 )
             }
-            target_channel_id = repo_config.get("discord_channel_id")
-            schedule_notification(ping_msg, target_channel_id=target_channel_id)
+            if _has_discord_route(repo_config):
+                schedule_notification(
+                    ping_msg,
+                    target_channel_id=repo_config.get("discord_channel_id"),
+                )
 
         return {"status": "ping_received", "zen": zen, "delivery": delivery}
+
+    if event == "repository":
+        repository_data = (
+            payload.get("repository") if isinstance(payload, dict) else None
+        )
+        if not isinstance(repository_data, dict):
+            logger.warning("Ignoring repository event without repository data")
+            return {"status": "repository_event_ignored", "delivery": delivery}
+
+        action = payload.get("action")
+        if action not in {"created", "deleted"}:
+            return {
+                "status": "repository_event_ignored",
+                "action": action,
+                "delivery": delivery,
+            }
+
+        repo_full_name = str(repository_data.get("full_name") or "").strip()
+        repo_config = _project_config_for(projects_config, repo_full_name)
+        if action == "created" and _has_discord_route(repo_config):
+            logger.info("New repository is already configured: %s", repo_full_name)
+            return {
+                "status": "repository_already_configured",
+                "repository": repo_full_name,
+                "delivery": delivery,
+            }
+
+        alert_channel_id = get_unconfigured_repo_alert_channel_id()
+        if cog and alert_channel_id and repo_full_name:
+            sender = payload.get("sender") or {}
+            actor = sender.get("login") if isinstance(sender, dict) else None
+            repository_url = repository_data.get("html_url")
+            repo_label = (
+                f"[{repo_full_name}]({repository_url})"
+                if repository_url
+                else f"**{repo_full_name}**"
+            )
+            if action == "created":
+                alert = {
+                    "content": (
+                        "🆕 **Nexo detected a new GitHub repository that is not configured yet**\n"
+                        f"Repository: {repo_label}\n"
+                        f"Created by: **{actor or 'unknown'}**\n"
+                        "Configure its route with `/github-repo add` by selecting a repository, channel, and mention settings."
+                    )
+                }
+                status = "unconfigured_repository_alert_queued"
+            else:
+                alert = {
+                    "content": (
+                        "🗑️ **GitHub repository deleted**\n"
+                        f"Repository: {repo_label}\n"
+                        f"Deleted by: **{actor or 'unknown'}**\n"
+                        "Nexo's routing configuration is still saved. Run `/github-repo delete` if this repository's route is no longer needed."
+                    )
+                }
+                status = "repository_deleted_alert_queued"
+            schedule_notification(
+                alert,
+                target_channel_id=alert_channel_id,
+                fallback_to_devlogs=False,
+            )
+            return {
+                "status": status,
+                "repository": repo_full_name,
+                "delivery": delivery,
+            }
+
+        logger.warning(
+            "Could not notify about repository %s (action=%s); alert channel or bot is unavailable",
+            repo_full_name or "(unknown)",
+            action,
+        )
+        return {
+            "status": (
+                "unconfigured_repository_alert_unavailable"
+                if action == "created"
+                else "repository_deleted_alert_unavailable"
+            ),
+            "repository": repo_full_name,
+            "delivery": delivery,
+        }
 
     schema_cls = schema_map.get(event)
     if schema_cls is None:
         logger.warning(f"Unsupported event type: {event} | delivery={delivery}")
+
+        repository_data = (
+            payload.get("repository") if isinstance(payload, dict) else None
+        )
+        repo_full_name = (
+            str(repository_data.get("full_name") or "").strip()
+            if isinstance(repository_data, dict)
+            else ""
+        )
+        if repo_full_name and not _has_discord_route(
+            _project_config_for(projects_config, repo_full_name)
+        ):
+            logger.info(
+                "Suppressing unsupported event '%s' for unconfigured repository %s",
+                event,
+                repo_full_name,
+            )
+            return {
+                "status": "unconfigured_repository_event_suppressed",
+                "event": event,
+                "repository": repo_full_name,
+                "file": str(event_file),
+            }
 
         if cog:
             devlog_msg = {
@@ -632,20 +774,37 @@ async def _process_verified_webhook(
             )
             continue
 
-        repo_name = getattr(getattr(model, "repository", None), "name", "")
         repo_full_name = getattr(getattr(model, "repository", None), "full_name", "")
-        repo_config = projects_config.get(
-            repo_full_name,
-            projects_config.get(
-                repo_name,
-                {
-                    "title": "Deployment / Pipeline Event",
-                    "emoji": "🚀",
-                    "discord_channel_id": None,
-                    "discord_role_id": None,
-                },
-            ),
-        )
+        repo_config = _project_config_for(projects_config, repo_full_name)
+        if not _has_discord_route(repo_config):
+            logger.info(
+                "Suppressing GitHub event '%s' for unconfigured repository %s",
+                event,
+                repo_full_name or "(unknown)",
+            )
+            continue
+
+        role_id = repo_config.get("discord_role_id")
+        mention_mode = str(repo_config.get("mention_mode") or "none").lower()
+        if mention_mode not in {"none", "role", "everyone"}:
+            logger.warning(
+                "Invalid mention mode for repository %s; suppressing mentions",
+                repo_full_name,
+            )
+            mention_mode = "none"
+        try:
+            role_id = int(role_id) if role_id is not None else None
+        except TypeError, ValueError:
+            role_id = None
+        if mention_mode == "role" and role_id is None:
+            logger.warning(
+                "Role mention mode has no valid role for repository %s; suppressing mentions",
+                repo_full_name,
+            )
+            mention_mode = "none"
+        template_config = dict(repo_config)
+        if mention_mode == "everyone":
+            template_config["discord_role_id"] = None
 
         template_name = f"{event}_message.j2"
         is_cd_success = False
@@ -710,15 +869,20 @@ async def _process_verified_webhook(
             )
 
         try:
-            rendered_content = template.render(data=model, config=repo_config)
+            rendered_content = template.render(data=model, config=template_config)
             message_payload = json.loads(rendered_content)
         except Exception as e:  # noqa: BLE001
             logger.error(f"Template rendering failed for '{template_name}': {e}")
             raise HTTPException(status_code=500, detail="Template rendering failed.")
 
+        message_payload["_nexo_mention_mode"] = mention_mode
+        message_payload["_nexo_mention_role_id"] = (
+            role_id if mention_mode == "role" else None
+        )
+
         if cog:
             target_channel_id = repo_config.get("discord_channel_id")
-            repo_key = repo_name or repo_full_name
+            repo_key = repo_full_name.rsplit("/", 1)[-1] or repo_full_name
 
             if event == "release":
                 release_channel_id = int(settings.WEBHOOK_RELEASE_NOTES_CHANNEL_ID)
@@ -726,7 +890,8 @@ async def _process_verified_webhook(
                 if action == "released":
                     dest_channel_id = release_channel_id or target_channel_id
                     schedule_notification(
-                        message_payload, target_channel_id=dest_channel_id
+                        message_payload,
+                        target_channel_id=dest_channel_id,
                     )
                 elif action == "prereleased":
                     devlogs_channel_id = int(settings.WEBHOOK_DEVLOGS_CHANNEL_ID)
@@ -768,8 +933,9 @@ async def _process_verified_webhook(
                 if wf_run and getattr(wf_run, "conclusion", None) == "success":
                     devlogs_channel_id = int(settings.WEBHOOK_DEVLOGS_CHANNEL_ID)
                     if devlogs_channel_id and devlogs_channel_id != project_channel_id:
+                        mirror_payload = _without_route_mentions(message_payload)
                         schedule_notification(
-                            message_payload,
+                            mirror_payload,
                             target_channel_id=devlogs_channel_id,
                         )
                     elif (
@@ -777,7 +943,8 @@ async def _process_verified_webhook(
                         and settings.WEBHOOK_DEVLOGS_CHANNEL
                         and project_channel_id
                     ):
-                        schedule_notification(message_payload)
+                        mirror_payload = _without_route_mentions(message_payload)
+                        schedule_notification(mirror_payload)
             elif is_cd_success:
                 # Defer sending rich CD announcement until AFTER VPS deployment succeeds
                 schedule_deployment(

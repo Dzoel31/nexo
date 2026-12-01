@@ -1,4 +1,6 @@
-{% set content_text = config.emoji ~ " **" ~ config.title ~ "**" ~ ("\n<@&" ~ config.discord_role_id ~ ">" if config.discord_role_id else "") %}
+{% set project_emoji = config.get("emoji", "📦") %}
+{% set project_title = config.get("title", data.repository.name ~ " Updated!") %}
+{% set content_text = project_emoji ~ " **" ~ project_title ~ "**" ~ ("\n<@&" ~ config.discord_role_id ~ ">" if config.discord_role_id else "") %}
 {% set target_url = data.release.html_url if data.release and data.release.html_url else (data.workflow_run.html_url if data.workflow_run and data.workflow_run.html_url else data.repository.html_url) %}
 {% set trigger_name = data.release.tag_name if data.release and data.release.tag_name else (data.workflow_run.name if data.workflow_run else 'Continuous Delivery') %}
 {% set desc_intro = "Service **" ~ data.repository.name ~ "** has been successfully deployed to VPS via **" ~ trigger_name ~ "**." %}
@@ -24,7 +26,7 @@
   "content": {{ content_text | tojson }},
   "embeds": [
     {
-      "title": {{ (config.emoji ~ " " ~ config.title ~ " — " ~ data.repository.full_name) | tojson }},
+      "title": {{ (project_emoji ~ " " ~ project_title ~ " — " ~ data.repository.full_name) | tojson }},
       "url": {{ (target_url | string) | tojson }},
       "color": 3066993,
       "description": {{ desc_text | tojson }},

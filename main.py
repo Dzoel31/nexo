@@ -92,6 +92,7 @@ async def main():
             "cogs.agent_orchestrator",
             "cogs.server_events",
             "cogs.webhook_deploy",
+            "cogs.github_repositories",
             "cogs.competition_radar",
             "cogs.security_monitor",
         ]

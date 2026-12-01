@@ -48,6 +48,25 @@ sequenceDiagram
 
 Template memilih channel dan gaya pesan berdasarkan repository pada `config/projects.json`. Konfigurasi dapat memuat `discord_channel_id`, `discord_role_id`, judul, emoji, dan URL Portainer. Release yang sudah diterbitkan diarahkan ke channel release notes; prerelease dan event project diarahkan ke channel project atau devlog sesuai konfigurasi.
 
+## Routing repository dinamis
+
+`config/projects.json` menjadi konfigurasi bawaan yang dilacak di Git. Override yang dibuat dari Discord disimpan di `data/github_project_overrides.json`; direktori `data` dipasang sebagai Docker volume, sehingga perubahan tetap ada setelah container dibuat ulang tanpa commit konfigurasi ke repository.
+
+Command `/github-repo` hanya dapat digunakan oleh Administrator, pemilik server, atau anggota dengan role `Leader`, `Co-Leader`, `Staff-Core`, maupun `Admin`:
+
+- `/github-repo list` dan `/github-repo show` membaca konfigurasi efektif.
+- `/github-repo add` menambahkan routing untuk `owner/repository` baru. Field tambahan `team_name`, `title`, dan `emoji` dapat diisi; title dan emoji digunakan pada notifikasi deploy sukses.
+- `/github-repo update` mengubah channel, role, mode mention, `team_name`, `title`, atau `emoji`. Gunakan opsi `clear_*` untuk menghapus nilai metadata.
+- `/github-repo delete` menonaktifkan routing. Jika repo ada di konfigurasi bawaan, penonaktifan disimpan sebagai tombstone agar tidak aktif kembali.
+- `/github-repo reset` menghapus override dan memulihkan konfigurasi bawaan jika tersedia.
+- `/github-repo set-alert-channel` mengatur tujuan alert repo baru. Default-nya menggunakan channel repo Nexo di `projects.json`; `/github-repo reset-alert-channel` memulihkan default tersebut.
+
+Mode mention dapat berupa `none`, `role`, atau `everyone`. `everyone` harus dipilih secara eksplisit; mode `role` hanya mengizinkan role yang dikonfigurasi.
+
+Event GitHub `repository` dengan action `created` mengirim alert ke channel alert jika repo belum memiliki channel routing. Action `deleted` mengirim alert repository yang dihapus ke channel yang sama; konfigurasi Nexo tidak otomatis ikut dihapus. Event biasa dari repo tanpa routing disimpan untuk diagnostik lalu diabaikan, tanpa fallback ke devlog. Pengiriman alert mengikuti deduplikasi delivery webhook yang sudah digunakan gateway.
+
+Pada webhook GitHub tingkat organisasi, aktifkan event **Repositories** untuk menerima pembuatan repository. Event **Create** berbeda: itu untuk branch atau tag. Implementasikan dan deploy handler Nexo terlebih dahulu sebelum mencentang **Repositories** agar event baru tidak masuk sebagai event yang belum didukung.
+
 Dokumentasi memiliki lifecycle sendiri: workflow `Deploy Documentation` membangun dan menerbitkan GitHub Pages. Setelah workflow dokumentasi berhasil, Nexo hanya mengirim pengumuman dokumentasi; event ini tidak memanggil Portainer dan tidak me-redeploy container Nexo. Ini memungkinkan docs terbit tanpa menunggu deployment aplikasi.
 
 Workflow lain yang berhasil dan namanya terlihat seperti build/push image, Docker, publish image, atau deploy dapat diklasifikasikan sebagai CD. Hanya event CD tersebut yang memanggil Portainer webhook project setelah notifikasi/status deployment diproses. Pencocokan nama dokumentasi menggunakan kata utuh seperti `docs`, `documentation`, atau `pages`, sehingga `Docker` tidak salah diklasifikasikan sebagai dokumentasi.
