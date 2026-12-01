@@ -22,9 +22,7 @@ dummy_config = {
 
 
 def test_actual_release_payload_rendering():
-    payload_path = Path("release_payload.json")
-    if not payload_path.exists():
-        return
+    payload_path = Path(__file__).parent / "fixtures" / "release_payload.json"
 
     with open(payload_path, "r", encoding="utf-8") as f:
         data = json.load(f)

@@ -1,15 +1,53 @@
+import socket
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
 from cogs.server_events import ServerEvents
+from services.llm import client as llm_client
 from utils.schemas import (
     EndDiscordEventSchema,
     ListDiscordEventsSchema,
     get_clean_schema,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_google_calendar(monkeypatch):
+    # Cog construction starts Calendar sync even in tests of unrelated handlers.
+    monkeypatch.setattr(
+        "cogs.server_events.list_gcal_events", AsyncMock(return_value=[])
+    )
+
+
+@pytest.fixture
+def isolated_completion(monkeypatch):
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="Acara selesai. Terima kasih.")
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        llm_client.ai_client.chat.completions,
+        "create",
+        AsyncMock(return_value=response),
+    )
+    monkeypatch.setattr("cogs.server_events.settings.ANNOUNCEMENT_CHANNEL_ID", 0)
+    network_attempts = []
+
+    def forbid_network(*_args, **_kwargs):
+        network_attempts.append(True)
+        raise AssertionError("End-event unit tests must not access the network")
+
+    for method in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, method, forbid_network)
+    yield
+    assert network_attempts == [], "Network errors must not be swallowed by the handler"
 
 
 class MockPermissions:
@@ -81,6 +119,7 @@ async def test_list_events_handler_empty():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     res = await cog.list_events_handler({"status_filter": "all"})
     assert res == "There are no scheduled events on the server right now."
@@ -108,6 +147,7 @@ async def test_list_events_handler_formatted():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     res = await cog.list_events_handler({"status_filter": "all"})
     assert "[ACTIVE] Workshop IoT ESP32" in res
@@ -116,6 +156,7 @@ async def test_list_events_handler_formatted():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_completion")
 async def test_end_event_handler_by_id():
     bot = MagicMock()
     guild = MagicMock()
@@ -136,8 +177,10 @@ async def test_end_event_handler_by_id():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     admin_ctx = create_mock_admin_ctx(guild=guild)
+    admin_ctx.channel.send = AsyncMock()
 
     with patch("cogs.server_events.async_session") as mock_session_ctx:
         mock_session = AsyncMock()
@@ -149,9 +192,14 @@ async def test_end_event_handler_by_id():
         res = await cog.end_event_handler({"event_id": 999888}, ctx_obj=admin_ctx)
         assert "✅ Event 'Sesi Sharing Session' was successfully ended" in res
         ev1.end.assert_awaited_once()
+        admin_ctx.channel.send.assert_awaited_once()
+        assert (
+            admin_ctx.channel.send.await_args.args[0] == "Acara selesai. Terima kasih."
+        )
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_completion")
 async def test_end_event_handler_by_name_partial_match():
     bot = MagicMock()
     guild = MagicMock()
@@ -173,8 +221,10 @@ async def test_end_event_handler_by_name_partial_match():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     admin_ctx = create_mock_admin_ctx(guild=guild)
+    admin_ctx.channel.send = AsyncMock()
 
     with patch("cogs.server_events.async_session") as mock_session_ctx:
         mock_session = AsyncMock()
@@ -188,6 +238,10 @@ async def test_end_event_handler_by_name_partial_match():
         )
         assert "✅ Event 'Weekly Discussion KSM AIoT #1' was successfully ended" in res
         ev1.cancel.assert_awaited_once()
+        admin_ctx.channel.send.assert_awaited_once()
+        assert (
+            admin_ctx.channel.send.await_args.args[0] == "Acara selesai. Terima kasih."
+        )
 
 
 @pytest.mark.asyncio
@@ -198,6 +252,7 @@ async def test_end_event_handler_unauthorized():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     unauth_ctx = create_mock_unauthorized_ctx(guild=guild)
 
@@ -218,6 +273,7 @@ async def test_end_event_handler_not_found():
 
     cog = ServerEvents(bot)
     cog.reminder_loop.cancel()
+    cog.sync_events_from_gcal.cancel()
 
     admin_ctx = create_mock_admin_ctx(guild=guild)
 
