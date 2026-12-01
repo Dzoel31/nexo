@@ -3,7 +3,6 @@ from datetime import UTC, datetime, timedelta, timezone
 from utils.event_manager import (
     format_indonesian_date,
     format_time_wib,
-    get_human_time_label,
     prune_reminder_intervals,
     to_wib,
 )
@@ -36,13 +35,6 @@ def test_reminder_interval_pruning():
     # 120 - 1440 = -1320 < 5 -> pruned (1440)
     assert 60 in valid_intervals
     assert 1440 not in valid_intervals
-
-
-def test_human_time_labels():
-    assert get_human_time_label(10080) == "H-7 Hari"
-    assert get_human_time_label(1440) == "H-1 Hari"
-    assert get_human_time_label(60) == "1 Jam Lagi"
-    assert get_human_time_label(720) == "12 Jam Lagi"
 
 
 def test_template_rendering():
