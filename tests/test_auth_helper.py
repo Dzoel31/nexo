@@ -1,7 +1,11 @@
+import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import discord
+import pytest
 
+from utils import auth_helper
 from utils.auth_helper import get_member_from_context, has_permission, has_role
 
 
@@ -27,6 +31,63 @@ class DummyMember:
         self.guild_permissions = perms or DummyPermissions()
         self.guild = MagicMock()
         self.guild.owner_id = user_id if is_owner else 999999999
+
+
+@pytest.fixture
+def configured_roles(tmp_path, monkeypatch):
+    roles_file = tmp_path / "roles.json"
+    roles_file.write_text(json.dumps({"Leader": "123"}), encoding="utf-8")
+    monkeypatch.setattr(auth_helper, "ROLES_CONFIG_PATH", roles_file)
+    # Isolate the process-level config cache; exercise the real JSON loader.
+    monkeypatch.setattr(auth_helper, "_ROLES_CACHE", {})
+    monkeypatch.setattr(auth_helper, "_ROLES_CACHE_MTIME", 0.0)
+
+
+@pytest.mark.parametrize(
+    "context", [None, SimpleNamespace(user=None)], ids=["no-context", "no-member"]
+)
+def test_has_permission_denies_missing_member(context):
+    assert has_permission(context, "manage_events", allowed_roles=["Leader"]) is False
+
+
+def test_has_permission_denies_member_without_guild():
+    member = DummyMember(456, perms=DummyPermissions(manage_events=True))
+    member.guild = None
+
+    assert has_permission(member, "manage_events", allowed_roles=["Leader"]) is False
+
+
+@pytest.mark.usefixtures("configured_roles")
+def test_has_role_matches_id_after_role_is_renamed():
+    member = DummyMember(456, roles=[DummyRole(123, "Renamed")])
+
+    assert has_role(member, "Leader") is True
+
+
+@pytest.mark.usefixtures("configured_roles")
+def test_has_role_uses_name_when_configured_id_differs():
+    member = DummyMember(456, roles=[DummyRole(999, "lEaDeR")])
+
+    assert has_role(member, "Leader") is True
+
+
+@pytest.mark.usefixtures("configured_roles")
+def test_has_role_denies_when_id_and_name_do_not_match():
+    member = DummyMember(456, roles=[DummyRole(999, "Member")])
+
+    assert has_role(member, "Leader") is False
+
+
+@pytest.mark.parametrize("permission_field", ["manage_events", "administrator"])
+@pytest.mark.parametrize(
+    "value",
+    [1, "true", object(), None],
+    ids=["integer-one", "string", "object", "none"],
+)
+def test_has_permission_rejects_non_boolean_grants(permission_field, value):
+    member = DummyMember(456, perms=DummyPermissions(**{permission_field: value}))
+
+    assert has_permission(member, "manage_events") is False
 
 
 def test_get_member_from_context():
