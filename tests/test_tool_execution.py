@@ -15,6 +15,7 @@ from services.agent.orchestrator import (
 from services.agent.tool_schema import (
     _validate_schema_value,
     _validate_tool_arguments,
+    sanitize_parameters,
     sanitize_tools_list,
 )
 from services.llm import client as llm_client
@@ -43,11 +44,17 @@ def test_sanitize_tools_list():
             "type": "function",
             "function": {
                 "name": "test_tool",
-                "description": "A dummy tool description",
+                "description": "A dummy tool description\nArgs: param1 is required.",
                 "parameters": {
                     "type": "object",
+                    "title": "Tool parameters",
+                    "$defs": {"unused": {"type": "string"}},
                     "properties": {
-                        "param1": {"type": "string", "title": "Param 1"},
+                        "param1": {
+                            "type": "string",
+                            "title": "Param 1",
+                            "description": "Parameter value\nExtra detail.",
+                        },
                     },
                     "required": ["param1"],
                     "additionalProperties": False,
@@ -59,9 +66,176 @@ def test_sanitize_tools_list():
     assert len(sanitized) == 1
     func = sanitized[0]["function"]
     assert func["name"] == "test_tool"
-    # Title and additionalProperties should be cleaned
+    # Presentation metadata is removed; validation constraints remain intact.
     props = func["parameters"]["properties"]["param1"]
     assert "title" not in props
+    assert sanitized == [
+        {
+            "type": "function",
+            "function": {
+                "name": "test_tool",
+                "description": "A dummy tool description",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "param1": {
+                            "type": "string",
+                            "description": "Parameter value",
+                        }
+                    },
+                    "required": ["param1"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+
+
+def test_sanitize_parameters_preserves_object_enum():
+    assert sanitize_parameters({"enum": [{"type": "string"}]}) == {
+        "enum": [{"type": "string"}]
+    }
+
+
+@pytest.mark.parametrize("alternative_key", ["anyOf", "oneOf"])
+def test_sanitize_parameters_simplifies_single_non_null_alternative(alternative_key):
+    schema = {alternative_key: [{"type": "string"}, {"type": "null"}]}
+
+    assert sanitize_parameters(schema) == {"type": "string"}
+
+
+@pytest.mark.parametrize("alternative_key", ["anyOf", "oneOf"])
+def test_sanitize_parameters_preserves_multiple_non_null_alternatives(alternative_key):
+    choices = [{"type": "string"}, {"type": "integer"}, {"type": "null"}]
+
+    assert sanitize_parameters({alternative_key: choices}) == {alternative_key: choices}
+
+
+def test_sanitize_parameters_keeps_first_description_line():
+    assert sanitize_parameters({"description": "  Summary.\nExtra detail.  "}) == {
+        "description": "Summary."
+    }
+
+
+def test_sanitize_parameters_removes_args_suffix():
+    assert sanitize_parameters({"description": " Summary. Args: extra detail. "}) == {
+        "description": "Summary."
+    }
+
+
+def test_sanitize_parameters_preserves_required_and_closed_object():
+    schema = {
+        "type": "object",
+        "properties": {"value": {"type": "number"}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+
+    assert sanitize_parameters(schema) == {
+        "type": "object",
+        "properties": {"value": {"type": "number"}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+
+
+def test_sanitize_parameters_cleans_nested_properties_and_array_items():
+    schema = {
+        "type": "object",
+        "properties": {
+            "readings": {
+                "type": "array",
+                "title": "Readings",
+                "items": {
+                    "type": "object",
+                    "properties": {"value": {"type": "number", "title": "Value"}},
+                    "required": ["value"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    }
+
+    assert sanitize_parameters(schema) == {
+        "type": "object",
+        "properties": {
+            "readings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"value": {"type": "number"}},
+                    "required": ["value"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize("value", ["not a number", True, False])
+def test_tool_argument_validation_rejects_invalid_numbers(value):
+    schema = {
+        "type": "object",
+        "properties": {"value": {"type": "number"}},
+        "required": ["value"],
+    }
+
+    error = _validate_tool_arguments("measure", {"value": value}, {"measure": schema})
+
+    assert error == "arguments.value must be number"
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_tool_argument_validation_rejects_booleans_as_integers(value):
+    assert _validate_schema_value(value, {"type": "integer"}) == (
+        "arguments must be integer"
+    )
+
+
+@pytest.mark.parametrize("value", [0, -2, 1.5])
+def test_tool_argument_validation_accepts_numbers(value):
+    assert _validate_schema_value(value, {"type": "number"}) is None
+
+
+@pytest.mark.parametrize(
+    ("readings", "expected_error"),
+    [
+        ([{"value": 1.5}], None),
+        ([{"value": "invalid"}], "arguments.readings[0].value must be number"),
+        ([{}], "arguments.readings[0] is missing required field(s): value"),
+        (
+            [{"value": 1.5, "extra": True}],
+            "arguments.readings[0] contains unexpected field(s): extra",
+        ),
+        ("invalid", "arguments.readings must be array"),
+    ],
+    ids=["valid", "wrong-number", "missing-field", "extra-field", "wrong-array"],
+)
+def test_tool_argument_validation_checks_nested_array_items(readings, expected_error):
+    schema = {
+        "type": "object",
+        "properties": {
+            "readings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"value": {"type": "number"}},
+                    "required": ["value"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    }
+
+    error = _validate_tool_arguments(
+        "measure", {"readings": readings}, {"measure": schema}
+    )
+
+    assert error == expected_error
+
+
+def test_tool_argument_validation_rejects_unknown_tool_with_controlled_error():
+    assert _validate_tool_arguments("missing", {}, {}) == "Unknown tool name: missing"
 
 
 @pytest.mark.asyncio
