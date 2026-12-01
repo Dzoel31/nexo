@@ -45,7 +45,8 @@
   "ksm-aiot-upnvj/plan": {
     "team_name": "Core Team KSM AIoT",
     "discord_channel_id": 1492053578578264115,
-    "discord_role_id": "@here",
+    "discord_role_id": 1492049177876893836,
+    "mention_mode": "role",
     "title": "Rencana pengembangan KSM AIoT Diperbarui!",
     "emoji": "🚀",
     "deploy_path": null

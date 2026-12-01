@@ -52,6 +52,10 @@ Template memilih channel dan gaya pesan berdasarkan repository pada `config/proj
 
 `config/projects.json` menjadi konfigurasi bawaan yang dilacak di Git. Override yang dibuat dari Discord disimpan di `data/github_project_overrides.json`; direktori `data` dipasang sebagai Docker volume, sehingga perubahan tetap ada setelah container dibuat ulang tanpa commit konfigurasi ke repository.
 
+Penghapusan `title`, `team_name`, atau `emoji` disimpan sebagai daftar `cleared_fields` pada override repository. Daftar ini diterapkan setelah merge agar nilai bawaan tidak muncul kembali. Mengisi nilai baru menghapus penanda field tersebut; reset menghapus override beserta penandanya dan memulihkan bawaan. `cleared_fields` hanya boleh memuat tiga nama metadata tersebut dan tidak disertakan dalam konfigurasi efektif yang dikembalikan API.
+
+Route internal `ksm-aiot-upnvj/plan` menggunakan role Staff-Core (`1492049177876893836`) dengan `mention_mode: role`. Nilai legacy `@here` khusus route ini dikonversi saat dibaca dan disimpan sebagai ID numerik pada update berikutnya. Pembacaan tidak menulis file; override role numerik dan mode mention eksplisit tetap dipertahankan. Input role baru tetap harus berupa ID numerik.
+
 Command `/github-repo` hanya dapat digunakan oleh Administrator, pemilik server, atau anggota dengan role `Leader`, `Co-Leader`, `Staff-Core`, maupun `Admin`:
 
 - `/github-repo list` dan `/github-repo show` membaca konfigurasi efektif.

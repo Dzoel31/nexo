@@ -1,8 +1,9 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from utils import gateway_server
+from utils import gateway_server, github_project_config
 
 
 class FakeCog:
@@ -213,6 +214,32 @@ async def test_configured_push_routes_to_project_channel(monkeypatch, patch_gate
     assert jobs[0]["payload"]["target_channel_id"] == 321
     assert jobs[0]["payload"]["mention_mode"] == "none"
     assert jobs[0]["payload"]["mention_role_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_plan_push_queues_staff_core_mention_in_private_channel(
+    monkeypatch, patch_gateway_io, tmp_path
+):
+    monkeypatch.setattr(
+        github_project_config,
+        "PROJECTS_CONFIG_PATH",
+        Path(__file__).resolve().parents[1] / "config/projects.json",
+    )
+    monkeypatch.setattr(
+        github_project_config, "PROJECT_OVERRIDES_PATH", tmp_path / "overrides.json"
+    )
+    jobs = []
+    await gateway_server._process_verified_webhook(
+        "push", "delivery-plan-staff", _push_payload("ksm-aiot-upnvj/plan"), jobs
+    )
+    assert len(jobs) == 1
+    payload = jobs[0]["payload"]
+    assert payload["target_channel_id"] == 1492053578578264115
+    assert payload["mention_mode"] == "role"
+    assert payload["mention_role_id"] == 1492049177876893836
+    content = payload["message"]["content"]
+    assert "<@&1492049177876893836>" in content
+    assert "@here" not in content and "@everyone" not in content
 
 
 def test_repository_event_filter_allows_created_and_deleted_actions():

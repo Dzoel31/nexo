@@ -15,6 +15,9 @@ PROJECTS_CONFIG_PATH = Path("config/projects.json")
 PROJECT_OVERRIDES_PATH = Path("data/github_project_overrides.json")
 DEFAULT_ALERT_REPOSITORY = "ksm-aiot-upnvj/nexo"
 MENTION_MODES = {"none", "role", "everyone"}
+_METADATA_FIELDS = frozenset({"team_name", "title", "emoji"})
+_LEGACY_PLAN_REPOSITORY = "ksm-aiot-upnvj/plan"
+_PLAN_STAFF_CORE_ROLE_ID = 1492049177876893836
 
 _OVERRIDES_LOCK = RLock()
 _REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -85,6 +88,12 @@ def _read_overrides(*, strict: bool = False) -> dict[str, Any]:
         for key, config in repositories.items():
             if not _is_repository_key(str(key)) or not isinstance(config, dict):
                 raise ValueError("Invalid repository override entry")
+            cleared_fields = config.get("cleared_fields", [])
+            if not isinstance(cleared_fields, list) or any(
+                not isinstance(field, str) or field not in _METADATA_FIELDS
+                for field in cleared_fields
+            ):
+                raise ValueError("Invalid cleared metadata fields")
             normalized_repositories[normalize_repository(str(key))] = config
         normalized_disabled = [normalize_repository(str(key)) for key in disabled]
         alert_channel_id = raw.get("unconfigured_repo_alert_channel_id")
@@ -158,6 +167,23 @@ def _apply_project_metadata(
     return result
 
 
+def _effective_project_config(
+    repository: str, config: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply field tombstones and the approved legacy plan-role migration."""
+    route = dict(config)
+    for field in route.pop("cleared_fields", []):
+        route.pop(field, None)
+    if (
+        repository == _LEGACY_PLAN_REPOSITORY
+        and route.get("discord_role_id") == "@here"
+    ):
+        route["discord_role_id"] = _PLAN_STAFF_CORE_ROLE_ID
+        # Preserve explicit mention settings; old routes with no mode use the role.
+        route.setdefault("mention_mode", "role")
+    return route
+
+
 def load_projects_config() -> dict[str, dict[str, Any]]:
     """Merge tracked defaults with persistent runtime overrides."""
     projects = _read_base_projects()
@@ -167,7 +193,10 @@ def load_projects_config() -> dict[str, dict[str, Any]]:
         projects[repository] = {**projects.get(repository, {}), **config}
     for repository in overrides["disabled_repositories"]:
         projects.pop(repository, None)
-    return projects
+    return {
+        repository: _effective_project_config(repository, config)
+        for repository, config in projects.items()
+    }
 
 
 def get_project_config(repository: str) -> dict[str, Any] | None:
@@ -282,6 +311,9 @@ def update_project_config(
         if effective is None:
             raise ValueError(f"`{normalized}` is not configured.")
         current = dict(effective)
+        cleared_fields = set(
+            overrides["repositories"].get(normalized, {}).get("cleared_fields", [])
+        )
         current.setdefault("mention_mode", "none")
         if channel_id is not None:
             current["discord_channel_id"] = channel_id
@@ -307,8 +339,12 @@ def update_project_config(
                 )
             if should_clear:
                 current.pop(field_name, None)
+                cleared_fields.add(field_name)
             elif value is not None:
                 current[field_name] = value
+                cleared_fields.discard(field_name)
+        if cleared_fields:
+            current["cleared_fields"] = sorted(cleared_fields)
         route = _validate_route(current)
         route = _apply_project_metadata(
             route,
@@ -320,7 +356,7 @@ def update_project_config(
             key for key in overrides["disabled_repositories"] if key != normalized
         ]
         overrides["repositories"][normalized] = route
-        return route
+        return _effective_project_config(normalized, route)
 
     return _mutate_overrides(mutate)
 
@@ -352,7 +388,8 @@ def reset_project_config(repository: str) -> dict[str, Any] | None:
         overrides["disabled_repositories"] = [
             key for key in overrides["disabled_repositories"] if key != normalized
         ]
-        return _read_base_projects().get(normalized)
+        base = _read_base_projects().get(normalized)
+        return _effective_project_config(normalized, base) if base is not None else None
 
     return _mutate_overrides(mutate)
 
