@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
+from cogs import server_events
 from cogs.server_events import ServerEvents
+from db.models import ScheduledEvent
 from utils.event_manager import (
     build_reminder_embed,
     detect_event_type,
@@ -95,22 +97,31 @@ def test_build_reminder_embed():
     assert any("Waktu Acara" in f.name for f in ev_embed.fields)
 
 
-@pytest.mark.asyncio
-async def test_reminder_loop_deduplication_and_embed_send():
+@pytest.fixture
+async def reminder_boundary(monkeypatch):
     bot = MagicMock()
     bot.wait_until_ready = AsyncMock()
     channel = AsyncMock()
     bot.get_channel = MagicMock(return_value=channel)
-    bot.guilds = [MagicMock()]
+    bot.guilds = []
+    bot.get_guild.return_value = None
 
-    now_utc = datetime.now(UTC)
+    now_utc = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now_utc
+
+    monkeypatch.setattr(server_events, "datetime", FixedDateTime)
     ev_start = now_utc + timedelta(
         minutes=45
     )  # 45 mins from now -> 60m reminder is due!
     ev_end = ev_start + timedelta(hours=2)
 
-    ev_mock = MagicMock()
+    ev_mock = ScheduledEvent()
     ev_mock.id = 123456
+    ev_mock.guild_id = 123
     ev_mock.name = "Rapat Divisi"
     ev_mock.description = "Bahas Proyek"
     ev_mock.location = "Voice Room"
@@ -138,15 +149,58 @@ async def test_reminder_loop_deduplication_and_embed_send():
         )
         mock_session_ctx.return_value.__aenter__.return_value = mock_session
 
-        # Run one iteration logic of reminder_loop
-        await cog.reminder_loop()
+        try:
+            yield cog, channel, ev_mock, mock_session
+        finally:
+            cog.reminder_loop.cancel()
+            cog.sync_events_from_gcal.cancel()
 
-        # Check channel.send was called with embed
-        assert channel.send.called
-        kwargs = channel.send.call_args.kwargs
-        assert "embed" in kwargs
-        assert isinstance(kwargs["embed"], discord.Embed)
 
-        # Ensure cache recorded (123456, 60)
-        assert (123456, 60) in cog._reminded_cache
-        assert 60 in ev_mock.reminders_sent
+@pytest.mark.asyncio
+async def test_reminder_loop_deduplication_and_embed_send(reminder_boundary):
+    cog, channel, event, _ = reminder_boundary
+    await cog.reminder_loop()
+    await cog.reminder_loop()
+    channel.send.assert_awaited_once()
+    embed = channel.send.await_args.kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert "Rapat Divisi" in embed.title
+    assert (123456, 60) in cog._reminded_cache
+    assert event.reminders_sent == [1440, 60]
+
+
+@pytest.mark.asyncio
+async def test_failed_reminder_is_retried_and_other_event_still_sends(
+    reminder_boundary,
+):
+    cog, channel, first, session = reminder_boundary
+    second = ScheduledEvent(
+        id=234567,
+        guild_id=123,
+        name="Workshop",
+        description="Lab",
+        location="Lab",
+        event_url="https://discord.com/events/123/234567",
+        start_time=first.start_time,
+        end_time=first.end_time,
+        broadcast_channel_id=999,
+        target_role_id=None,
+        is_active=True,
+        reminder_intervals=[1440, 60],
+        reminders_sent=[1440],
+    )
+    session.execute.return_value.scalars.return_value.all.return_value = [first, second]
+    channel.send.side_effect = [RuntimeError("fake Discord failure"), None, None]
+    await cog.reminder_loop()
+    assert first.reminders_sent == [1440]
+    assert (first.id, 60) not in cog._reminded_cache
+    assert second.reminders_sent == [1440, 60]
+    assert (second.id, 60) in cog._reminded_cache
+    assert channel.send.await_count == 2
+    await cog.reminder_loop()
+    assert channel.send.await_count == 3
+    assert first.reminders_sent == [1440, 60]
+    assert (first.id, 60) in cog._reminded_cache
+    assert "Rapat Divisi" in channel.send.await_args.kwargs["embed"].title
+    await cog.reminder_loop()
+    assert channel.send.await_count == 3
