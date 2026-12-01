@@ -282,6 +282,7 @@ async def generate_dynamic_event_message(
                 ],
                 max_completion_tokens=150,
                 temperature=0.3,
+                reasoning_effort="none",
             )
             if response.choices and response.choices[0].message.content:
                 text = response.choices[0].message.content.strip()

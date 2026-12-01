@@ -185,6 +185,7 @@ async def check_and_trigger_rolling_summary(
                 messages=summarize_prompt,
                 max_completion_tokens=400,
                 temperature=0.3,
+                reasoning_effort="none",
             )
             new_summary = response.choices[0].message.content.strip()
             to_delete_ids = [message["id"] for message in to_summarize]

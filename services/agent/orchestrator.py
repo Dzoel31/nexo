@@ -432,13 +432,11 @@ async def process_with_mcp_tools(
                 "temperature": 0.7,
                 "top_p": 0.95,
                 "max_completion_tokens": MAX_COMPLETION_TOKENS,
+                "reasoning_effort": "none",
             }
             # On the last iteration, omit tools to force the model to summarize existing data into text
             if sanitized_tools and iteration < (max_iterations - 1):
                 kwargs["tools"] = sanitized_tools
-                # Chat Completions providers reject reasoning models with tools
-                # unless reasoning is explicitly disabled.
-                kwargs["reasoning_effort"] = "none"
 
             estimated_prompt_tokens = await _trim_history_for_request(
                 messages,

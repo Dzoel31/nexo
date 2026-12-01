@@ -208,6 +208,7 @@ async def summarize_messages(
             messages=messages,
             temperature=0.3,
             max_completion_tokens=MAX_COMPLETION_TOKENS,
+            reasoning_effort="none",
         )
         LLM_REQUESTS.labels("success").inc()
     except Exception:

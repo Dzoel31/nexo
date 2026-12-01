@@ -24,6 +24,7 @@ async def test_warm_up_llm_sends_one_short_completion(monkeypatch):
         messages=[{"role": "user", "content": "Reply with OK."}],
         max_completion_tokens=1,
         temperature=0,
+        reasoning_effort="none",
     )
 
 

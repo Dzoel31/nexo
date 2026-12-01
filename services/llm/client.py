@@ -42,6 +42,7 @@ async def warm_up_llm() -> bool:
             messages=[{"role": "user", "content": "Reply with OK."}],
             max_completion_tokens=1,
             temperature=0,
+            reasoning_effort="none",
         )
     except Exception as error:  # noqa: BLE001
         logger.warning(
