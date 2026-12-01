@@ -32,7 +32,6 @@ from services.llm.token_counter import count_token
 from services.mcp.client import get_tools_from_mcp_server
 
 logger = logging.getLogger("agent_orchestrator")
-QUEUE_STATUS_EDIT_DELAY_SECONDS = 1.1
 
 
 @dataclass(slots=True)
@@ -43,7 +42,6 @@ class QueuedLLMRequest:
     status_message: object | None = None
     kind: str = "chat"
     options: dict = field(default_factory=dict)
-    last_queue_position: int | None = None
 
 
 class AgentOrchestrator(commands.Cog):
@@ -53,9 +51,6 @@ class AgentOrchestrator(commands.Cog):
         self._mention_cooldowns: dict[int, float] = {}
         self._mcp_refresh_task: asyncio.Task | None = None
         self._mcp_refresh_retry_after = 0.0
-        self._pending_requests: list[QueuedLLMRequest] = []
-        self._queue_positions_dirty = False
-        self._queue_position_refresh_task: asyncio.Task | None = None
         self._queue_status_lock = asyncio.Lock()
         self._llm_warmup_task: asyncio.Task | None = None
         self._llm_warmup_started = False
@@ -109,8 +104,6 @@ class AgentOrchestrator(commands.Cog):
             self.worker_task.cancel()
         if self._mcp_refresh_task:
             self._mcp_refresh_task.cancel()
-        if self._queue_position_refresh_task:
-            self._queue_position_refresh_task.cancel()
         if self._llm_warmup_task:
             self._llm_warmup_task.cancel()
 
@@ -152,69 +145,14 @@ class AgentOrchestrator(commands.Cog):
             self.bot.message_queue.put_nowait(request)
         except asyncio.QueueFull:
             return False
-        self._pending_requests.append(request)
         return True
 
-    def _mark_request_started(self, request: object) -> None:
-        if isinstance(request, QueuedLLMRequest):
-            self._pending_requests = [
-                pending for pending in self._pending_requests if pending is not request
-            ]
-        self._schedule_queue_position_refresh()
-
-    def _schedule_queue_position_refresh(self) -> None:
-        self._queue_positions_dirty = True
-        if (
-            self._queue_position_refresh_task is None
-            or self._queue_position_refresh_task.done()
-        ):
-            self._queue_position_refresh_task = asyncio.create_task(
-                self._refresh_queue_positions()
-            )
-
-    async def _refresh_queue_positions(self) -> None:
-        while self._queue_positions_dirty:
-            self._queue_positions_dirty = False
-            pending_requests = tuple(self._pending_requests)
-            edits_sent = 0
-            for position, request in enumerate(pending_requests, start=1):
-                if (
-                    request.last_queue_position is None
-                    or request.last_queue_position == position
-                    or not any(pending is request for pending in self._pending_requests)
-                ):
-                    continue
-                if edits_sent:
-                    await asyncio.sleep(QUEUE_STATUS_EDIT_DELAY_SECONDS)
-                if not any(pending is request for pending in self._pending_requests):
-                    continue
-
-                status_text = (
-                    f"⏳ Your summary is queued at position #{position}."
-                    if request.kind == "summary"
-                    else "⏳ *Your question is currently queued at "
-                    f"position #{position}. Please wait a moment!*"
-                )
-                try:
-                    async with self._queue_status_lock:
-                        if isinstance(request.context, discord.Interaction):
-                            await request.context.edit_original_response(
-                                content=status_text
-                            )
-                        elif request.status_message:
-                            await request.status_message.edit(content=status_text)
-                        else:
-                            request.last_queue_position = None
-                            continue
-                except (discord.NotFound, discord.HTTPException) as error:
-                    logger.debug(
-                        "Could not refresh queued request position (error_type=%s)",
-                        type(error).__name__,
-                    )
-                    continue
-
-                request.last_queue_position = position
-                edits_sent += 1
+    def _queue_position_snapshot(self) -> int:
+        """Return the request's position at enqueue time; it stays stable afterward."""
+        position = self.bot.message_queue.qsize()
+        if self.bot.bot_lock.locked():
+            position += 1
+        return position
 
     async def worker(self):
         """Constantly watches the queue and processes requests one by one with guaranteed lifecycle and recovery"""
@@ -226,8 +164,6 @@ class AgentOrchestrator(commands.Cog):
                 break
 
             try:
-                self._mark_request_started(queue_item)
-
                 request_kind = "chat"
                 request_options = {}
                 if isinstance(queue_item, QueuedLLMRequest):
@@ -479,9 +415,7 @@ class AgentOrchestrator(commands.Cog):
 
         logger.info("User submitted a question (username=%s)", interaction.user.name)
 
-        position = self.bot.message_queue.qsize()
-        if self.bot.bot_lock.locked():
-            position += 1
+        position = self._queue_position_snapshot()
 
         if position > 0:
             await interaction.edit_original_response(
@@ -493,7 +427,6 @@ class AgentOrchestrator(commands.Cog):
                 context=interaction,
                 prompt=question,
                 queued_at=time.time(),
-                last_queue_position=position if position > 0 else None,
             )
         ):
             await interaction.edit_original_response(
@@ -520,9 +453,7 @@ class AgentOrchestrator(commands.Cog):
             await interaction.edit_original_response(content=error_msg)
             return
 
-        position = self.bot.message_queue.qsize()
-        if self.bot.bot_lock.locked():
-            position += 1
+        position = self._queue_position_snapshot()
         queued_text = (
             f"⏳ Your summary is queued at position #{position}."
             if position
@@ -536,7 +467,6 @@ class AgentOrchestrator(commands.Cog):
                 queued_at=time.time(),
                 kind="summary",
                 options={"message_limit": message_limit},
-                last_queue_position=position if position > 0 else None,
             )
         ):
             await interaction.edit_original_response(
@@ -940,9 +870,7 @@ class AgentOrchestrator(commands.Cog):
                     context_metadata["reply_target_status"],
                 )
 
-                position = self.bot.message_queue.qsize()
-                if self.bot.bot_lock.locked():
-                    position += 1
+                position = self._queue_position_snapshot()
 
                 if position > 0:
                     queue_status_msg = await message.reply(
@@ -957,7 +885,6 @@ class AgentOrchestrator(commands.Cog):
                         prompt=final_prompt,
                         queued_at=time.time(),
                         status_message=queue_status_msg,
-                        last_queue_position=position if position > 0 else None,
                     )
                 ):
                     full_message = (
