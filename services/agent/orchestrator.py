@@ -17,6 +17,7 @@ from services.agent.tool_schema import (
 )
 from services.llm.client import LLM_MODEL_NAME, SYSTEM_PROMPT, ai_client
 from services.llm.context import commit_conversation_turn, get_conversation_context
+from services.llm.inference_usage import InferenceUsage
 from services.llm.token_counter import (
     MAX_COMPLETION_TOKENS,
     count_token,
@@ -476,8 +477,7 @@ async def process_with_mcp_tools(
     messages.append(current_user_message)
 
     used_tools = False
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
+    inference_usage = InferenceUsage(context_window)
 
     guild_id = None
     if ctx_obj and hasattr(ctx_obj, "guild") and ctx_obj.guild:
@@ -552,13 +552,21 @@ async def process_with_mcp_tools(
             finally:
                 LLM_REQUEST_DURATION.observe(time.perf_counter() - inference_started)
 
-            # Accumulate token usage from response if available
-            if hasattr(response, "usage") and response.usage:
-                total_prompt_tokens += response.usage.prompt_tokens or 0
-                total_completion_tokens += response.usage.completion_tokens or 0
-
             choice = response.choices[0]
             message = choice.message
+            estimated_output = 0
+            if (
+                getattr(getattr(response, "usage", None), "completion_tokens", None)
+                is None
+            ):
+                estimated_output = await count_token(
+                    json.dumps(_message_payload(message), ensure_ascii=False)
+                )
+            inference_usage.record(
+                response,
+                estimated_input=estimated_prompt_tokens,
+                estimated_output=estimated_output,
+            )
             logger.info(
                 "Inference iteration completed (iteration=%s, finish_reason=%s, prompt_tokens=%s, completion_tokens=%s)",
                 iteration + 1,
@@ -688,19 +696,8 @@ async def process_with_mcp_tools(
                     or "Nexo could not generate a response for this request."
                 )
 
-                # Fallback estimation if usage was not returned
-                if total_prompt_tokens == 0:
-                    total_prompt_tokens = sum(
-                        [
-                            await count_token(str(m.get("content", "")))
-                            if isinstance(m, dict)
-                            else await count_token(str(getattr(m, "content", "")))
-                            for m in messages
-                        ]
-                    )
-                if total_completion_tokens == 0:
-                    total_completion_tokens = await count_token(reply)
-
+                total_prompt_tokens = inference_usage.prompt_tokens
+                total_completion_tokens = inference_usage.completion_tokens
                 total_tokens = total_prompt_tokens + total_completion_tokens
                 elapsed_s = time.perf_counter() - start_time
                 latency_ms = int(elapsed_s * 1000)
@@ -734,6 +731,7 @@ async def process_with_mcp_tools(
                     "completion_tokens": total_completion_tokens,
                     "total_tokens": total_tokens,
                     "latency_ms": latency_ms,
+                    "inference": inference_usage.snapshot(),
                 }
                 if defer_persistence:
                     usage_data["_pending_turn"] = pending_turn

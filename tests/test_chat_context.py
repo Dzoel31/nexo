@@ -181,6 +181,8 @@ async def test_inference_defers_canonical_turn_until_delivery(monkeypatch):
         },
     )
     assert reply == "new answer"
+    assert usage["prompt_tokens"] == 100
+    assert usage["inference"]["requests"][-1]["context_tokens"] == 105
     commit.assert_not_awaited()
     turn = usage["_pending_turn"]
     assert (

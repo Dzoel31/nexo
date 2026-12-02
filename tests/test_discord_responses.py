@@ -10,6 +10,7 @@ from cogs import agent_orchestrator as module
 from cogs.agent_orchestrator import _compaction_callbacks
 from tests.test_queue_lifecycle import queue_boundary as queue_boundary  # noqa: PLC0414
 from utils.discord_responses import build_response
+from utils.inference_details import InferenceDetailsView
 
 
 @pytest.mark.parametrize(
@@ -68,6 +69,7 @@ def test_markdown_upload_is_complete_and_buffer_closes(failure, edit):
 async def test_footer_update_preserves_continuation_embeds_and_attachment():
     for text in ("x" * 4614, "x" * 6000):
         response = build_response(text, "usage")
+        response.view = InferenceDetailsView({})
         message = SimpleNamespace(edit=AsyncMock())
         start, end = _compaction_callbacks(
             ctx_obj=None,
@@ -85,6 +87,8 @@ async def test_footer_update_preserves_continuation_embeds_and_attachment():
             e.description for e in response.embeds
         ]
         assert "Conversation history summarized" in embeds[0].footer.text
+        assert "view" not in kwargs
+        response.view.stop()
         assert "attachments" not in kwargs  # omission retains Discord attachments
 
 
@@ -104,6 +108,7 @@ async def test_worker_retries_attachment_with_fresh_stream_then_persists(
 
     async def edit_original(**kwargs):
         if "attachments" in kwargs:
+            assert isinstance(kwargs["view"], InferenceDetailsView)
             streams.append(kwargs["attachments"][0].fp)
             assert streams[-1].read().decode("utf-8") == text
             raise discord.NotFound(
@@ -111,6 +116,7 @@ async def test_worker_retries_attachment_with_fresh_stream_then_persists(
             )
 
     async def fallback(**kwargs):
+        assert isinstance(kwargs["view"], InferenceDetailsView)
         streams.append(kwargs["file"].fp)
         assert streams[-1].read().decode("utf-8") == text
         commit.assert_not_awaited()

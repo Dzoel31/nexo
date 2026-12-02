@@ -130,6 +130,32 @@ uv run alembic upgrade head
 Migrasi menambahkan kolom nullable `messages.discord_message_id` tanpa
 menghapus atau mereset percakapan lama.
 
+## Informasi inference pada respons Discord
+
+Footer menampilkan durasi, konteks request terakhir dibandingkan batas efektif,
+total output turn, dan jumlah request inference. Contoh:
+
+```text
+⚡ 3.20s • Context ≈1,646/8,192 (20%) • Output 58 • Requests 2
+```
+
+Context tidak menjumlahkan input semua request tool. Jika provider menyediakan
+timings llama.cpp yang lengkap, context dihitung dari `prompt_n + cache_n +
+predicted_n`. Jika tidak, `≈` menandai estimasi dari input dan output request
+terakhir. Input/output yang tidak dilaporkan provider diestimasi per request
+dan ditandai pada rincian; cache yang tidak dilaporkan ditulis unavailable,
+bukan nol. Token cache tetap termasuk konteks.
+
+Tombol **📊 Detail token** di bawah embed membuka rincian ephemeral hanya untuk
+penekannya: input/output/cache request terakhir serta total input/output dan
+jumlah request pada turn tersebut. Total input tetap dijumlahkan lintas request
+untuk statistik penggunaan; bukan ukuran context window. Context menunjukkan
+request terakhir sebelum background compaction, bukan jaminan payload berikutnya.
+
+Tombol berlaku selama proses bot berjalan dan hingga 15 menit tanpa interaksi.
+Setelah timeout tombol dinonaktifkan; rincian tidak dipersistenkan lintas restart.
+Edit footer compaction mempertahankan tombol, embed lanjutan, dan attachment.
+
 ## Diagnostik sementara
 
 `LLM_CONTEXT_DIAGNOSTICS` default `false`. Untuk reproduksi E2E, set `true`

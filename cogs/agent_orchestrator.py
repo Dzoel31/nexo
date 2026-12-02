@@ -34,6 +34,7 @@ from services.llm.discord_summary import (
 from services.llm.token_counter import count_token
 from services.mcp.client import get_tools_from_mcp_server
 from utils.discord_responses import build_response
+from utils.inference_details import InferenceDetailsView, inference_footer
 
 logger = logging.getLogger("agent_orchestrator")
 
@@ -349,16 +350,11 @@ class AgentOrchestrator(commands.Cog):
                                 )
 
                         pending_turn = usage.pop("_pending_turn", None)
-                        # Build metadata footer
-                        prompt_tok = usage.get("prompt_tokens")
-                        comp_tok = usage.get("completion_tokens")
-                        if prompt_tok is not None and comp_tok is not None:
-                            footer_text = f"⚡ {elapsed_s:.2f}s • In: {prompt_tok:,} tokens • Out: {comp_tok:,} tokens"
-                        else:
-                            footer_text = f"⚡ {elapsed_s:.2f}s • Nexo KSM AIoT"
+                        footer_text = inference_footer(usage, elapsed_s)
 
                         if reply:
                             response = build_response(reply, footer_text)
+                            response.view = InferenceDetailsView(usage)
                             sent_msg = None
                             if is_expired:
                                 with response.payload() as payload:
@@ -391,6 +387,7 @@ class AgentOrchestrator(commands.Cog):
                                             content=f"<@{user_id}>", **payload
                                         )
 
+                            response.view.message = sent_msg
                             logger.info(
                                 f"Sent response (length: {len(reply)} chars, {footer_text})"
                             )

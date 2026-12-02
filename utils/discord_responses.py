@@ -61,6 +61,7 @@ class ResponseDelivery:
     embeds: list[discord.Embed]
     full_text: str | None = None
     filename: str | None = None
+    view: discord.ui.View | None = None
 
     @contextmanager
     def payload(self, *, edit=False):
@@ -70,6 +71,8 @@ class ResponseDelivery:
             if len(self.embeds) == 1
             else {"embeds": self.embeds}
         )
+        if self.view is not None:
+            kwargs["view"] = self.view
         if self.full_text is None:
             yield kwargs
             return
