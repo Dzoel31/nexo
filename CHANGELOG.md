@@ -2,6 +2,59 @@
 
 <!-- version list -->
 
+## v1.23.0 (2026-12-02)
+
+### Bug Fixes
+
+- **cache**: Shield shared token futures from waiter cancellation
+  ([`5233401`](https://github.com/ksm-aiot-upnvj/nexo/commit/523340127654a3876d2d83ed3979b3dabed30d1b))
+
+- **chat**: Isolate compaction tasks and response callbacks
+  ([`a3a8385`](https://github.com/ksm-aiot-upnvj/nexo/commit/a3a838569b6b30785fe2f82bc505cfd7328455d9))
+
+- **chat**: Persist canonical turns and deduplicate Discord context
+  ([`df8ec3b`](https://github.com/ksm-aiot-upnvj/nexo/commit/df8ec3ba8374076e4ba04c62acb130dcdfa21bcc))
+
+- **chat**: Preserve mention targets and context boundaries
+  ([`500de0b`](https://github.com/ksm-aiot-upnvj/nexo/commit/500de0b0b4a8ed6d951f0edd3b80960d8ad07311))
+
+- **config**: Persist cleared metadata and migrate plan role
+  ([`0f0d4b6`](https://github.com/ksm-aiot-upnvj/nexo/commit/0f0d4b6ea17e58fe1db9bad45ab9634cb3c4b7b7))
+
+- **discord**: Deliver complete answers within embed limits
+  ([`f6d0a90`](https://github.com/ksm-aiot-upnvj/nexo/commit/f6d0a90a1e17e8e914a754d6d3ce6a3ba6ecd27e))
+
+- **discord**: Simplify token details display
+  ([`16bdb5f`](https://github.com/ksm-aiot-upnvj/nexo/commit/16bdb5fce1ed07e8e871811f0542d6e92924da17))
+
+- **llm**: Disable reasoning across completion requests
+  ([`c72738c`](https://github.com/ksm-aiot-upnvj/nexo/commit/c72738c3edba61ca010a41baa9ca57d9c4299f14))
+
+- **memory**: Reject unusable summaries before deleting messages
+  ([`bf0dd98`](https://github.com/ksm-aiot-upnvj/nexo/commit/bf0dd988665d7b551b1150ddb0740f04d5438924))
+
+- **queue**: Enqueue requests before publishing their positions
+  ([`4f008eb`](https://github.com/ksm-aiot-upnvj/nexo/commit/4f008eb9bbfa5701d35a6899542ff22041bb9ff8))
+
+### Build System
+
+- **deps**: Update locked dependencies
+  ([`96fcc45`](https://github.com/ksm-aiot-upnvj/nexo/commit/96fcc45e2fd4c4d5521a504a1115517ef7bd08d3))
+
+### Documentation
+
+- **llm**: Describe retained warm-up error logging
+  ([`b7cb31e`](https://github.com/ksm-aiot-upnvj/nexo/commit/b7cb31e6c86520dd23f962ed0593b635cb79ac7b))
+
+### Features
+
+- **discord**: Separate context from turn token usage
+  ([`1c5b7f4`](https://github.com/ksm-aiot-upnvj/nexo/commit/1c5b7f4b9d5f6e66e94cd64c04bff8e7b010e295))
+
+- **github**: Manage repository webhook routes
+  ([`a5f4400`](https://github.com/ksm-aiot-upnvj/nexo/commit/a5f4400fdb4a7b9b666ca93ca7f511eff0cfef0e))
+
+
 ## v1.22.0 (2026-11-15)
 
 ### Documentation
