@@ -48,7 +48,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1G
     networks:
       - ksm-aiot-network
       - llm-aiot-network
