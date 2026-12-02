@@ -296,6 +296,9 @@ async def _compact_conversation(user_id: int, channel_id: int | None, compact):
         if not result:
             return
         new_summary, to_delete_ids = result[:2]
+        if not isinstance(new_summary, str) or not new_summary.strip():
+            logger.warning("Refusing to persist an empty conversation summary")
+            return None
         update_summary_sql = text("""
             UPDATE conversations
             SET summary = :summary

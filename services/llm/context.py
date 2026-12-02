@@ -187,13 +187,24 @@ async def check_and_trigger_rolling_summary(
                 temperature=0.3,
                 reasoning_effort="none",
             )
-            new_summary = response.choices[0].message.content.strip()
+            choice = response.choices[0]
+            content = choice.message.content
+            if (
+                getattr(choice, "finish_reason", "stop") != "stop"
+                or not isinstance(content, str)
+                or not content.strip()
+            ):
+                logger.warning(
+                    "Rejected unusable conversation summary for user %s", user_id
+                )
+                return None
+            new_summary = content.strip()
             to_delete_ids = [message["id"] for message in to_summarize]
             return (
                 new_summary,
                 to_delete_ids,
                 len(to_summarize),
-                total_tokens - retained_tokens,
+                summary_input_tokens,
             )
         except Exception as error:  # noqa: BLE001
             logger.error(
