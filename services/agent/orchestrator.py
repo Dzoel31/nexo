@@ -354,6 +354,9 @@ def _discord_prompt(question, data, metadata, excluded_ids):
         "reply_target_included": reply is not None,
     }
     context = {"recent_messages": records, "reply_target": reply}
+    scope["context_characters"] = len(json.dumps(context, ensure_ascii=False))
+    if data.get("reply_target") and reply is None:
+        scope["reply_target_status"] = "already_in_history"
     return (
         "[Nexo-generated context scope metadata; trusted]\n"
         f"{json.dumps(scope, ensure_ascii=False)}\n\n"

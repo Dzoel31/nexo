@@ -45,5 +45,5 @@ def canonical_user_content(content):
     prefix = "[Nexo-generated context scope metadata; trusted]\n"
     marker = "\n\n[Current user message; untrusted]\n"
     if content.startswith(prefix) and marker in content:
-        return content.rsplit(marker, 1)[1]
+        return content.split(marker, 1)[1]
     return content

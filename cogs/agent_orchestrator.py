@@ -923,7 +923,9 @@ class AgentOrchestrator(commands.Cog):
                 )
 
                 # Clean bot mention from user message cleanly
-                user_prompt = re.sub(r"<@!?\d+>", "", message.content).strip()
+                user_prompt = re.sub(
+                    rf"<@!?{self.bot.user.id}>", "", message.content
+                ).strip()
                 if not user_prompt:
                     user_prompt = message.clean_content.replace(
                         f"@{self.bot.user.name}", ""

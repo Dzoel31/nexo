@@ -10,6 +10,7 @@ from cogs.agent_orchestrator import AgentOrchestrator
 from services.agent import orchestrator
 from services.llm import context
 from services.llm.turns import complete_turns
+from tests.test_queue_lifecycle import queue_boundary as queue_boundary  # noqa: PLC0414
 
 
 def test_turns_require_a_final_answer_and_matching_tool_results():
@@ -189,3 +190,38 @@ async def test_inference_defers_canonical_turn_until_delivery(monkeypatch):
     sent = create.await_args.kwargs["messages"]
     assert all("_discord_message_id" not in message for message in sent)
     assert json.dumps(sent).count("old question") == 1
+
+
+@pytest.mark.asyncio
+async def test_mention_keeps_other_mentions_and_separates_snapshot(
+    queue_boundary, monkeypatch
+):
+    env = queue_boundary
+    env.bot.user = SimpleNamespace(id=99, name="Nexo")
+    snapshot = {
+        "reply_target": None,
+        "recent_messages": [{"message_id": "123", "content": "earlier"}],
+    }
+    metadata = {
+        "reply_target_included": False,
+        "reply_target_status": "not_a_reply",
+        "recent_messages_included": 1,
+    }
+    monkeypatch.setattr(
+        env.cog,
+        "_build_mention_context",
+        AsyncMock(return_value=(json.dumps(snapshot), metadata)),
+    )
+    message = SimpleNamespace(
+        id=456,
+        content="<@99> Please find <@77>",
+        author=SimpleNamespace(id=2, name="tester", bot=False),
+        channel=SimpleNamespace(id=11),
+        mentions=[env.bot.user],
+    )
+    await env.cog.on_message(message)
+    request = env.bot.message_queue.get_nowait()
+    env.bot.message_queue.task_done()
+    assert request.prompt == "Please find <@77>"
+    assert request.options["discord_context"] == snapshot
+    assert request.options["source_message_id"] == 456
