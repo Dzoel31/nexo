@@ -54,9 +54,6 @@ class Settings(BaseSettings):
         validation_alias="LLM_BASE_URL",
     )
     LLM_API_KEY: str = Field(default="", validation_alias="LLM_API_KEY")
-    LLM_CONTEXT_DIAGNOSTICS: bool = Field(
-        default=False, validation_alias="LLM_CONTEXT_DIAGNOSTICS"
-    )
     LLM_REQUEST_TIMEOUT_SECONDS: float = Field(
         default=180.0, gt=0, validation_alias="LLM_REQUEST_TIMEOUT_SECONDS"
     )

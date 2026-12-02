@@ -157,10 +157,21 @@ Tombol berlaku selama proses bot berjalan dan hingga 15 menit tanpa interaksi.
 Setelah timeout tombol dinonaktifkan; rincian tidak dipersistenkan lintas restart.
 Edit footer compaction mempertahankan tombol, embed lanjutan, dan attachment.
 
-## Diagnostik sementara
+## Simulasi inference
 
-`LLM_CONTEXT_DIAGNOSTICS` default `false`. Untuk reproduksi E2E, set `true`
-sebelum menjalankan Nexo. Snapshot messages setelah trimming ditulis ke
-`audit/llm-context/*.txt`; isinya mencakup percakapan lengkap. Folder diabaikan
-Git. Matikan kembali setelah pengujian; pencatatan ini sementara dan akan
-dihapus setelah verifikasi E2E selesai.
+Untuk membandingkan pola multi-turn tanpa menjalankan Discord atau database:
+
+```powershell
+uv run python simulate_nexo_conversation.py --dry-run
+uv run python simulate_nexo_conversation.py
+```
+
+Script membandingkan prompt polos, pembungkus metadata dengan snapshot kosong,
+dan snapshot channel dummy setelah deduplikasi. Payload request, respons provider,
+dan hasil tool dummy disimpan di `../nexo-audit/inference/simulations/`.
+Script memakai system prompt proyek serta konfigurasi LLM dari `.env`; credential
+tidak disertakan dalam payload. Untuk provider yang mendukungnya, tambahkan
+`--reasoning-effort none`.
+
+Pencatatan payload sementara di runtime bot sudah dihapus setelah E2E selesai.
+Log operasional, statistik inference, dan tombol Token details tetap tersedia.
