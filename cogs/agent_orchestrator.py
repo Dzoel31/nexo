@@ -34,6 +34,36 @@ from services.mcp.client import get_tools_from_mcp_server
 logger = logging.getLogger("agent_orchestrator")
 
 
+def _compaction_callbacks(*, ctx_obj, sent_msg, embed, base_footer, is_interaction):
+    """Bind footer updates to the delivered response, independent of the worker loop."""
+    response_embed = embed.copy()
+
+    async def update(note):
+        response_embed.set_footer(text=f"{base_footer} • {note}")
+        try:
+            if sent_msg is not None and hasattr(sent_msg, "edit"):
+                await sent_msg.edit(embed=response_embed)
+            elif is_interaction:
+                await ctx_obj.edit_original_response(embed=response_embed)
+        except (discord.HTTPException, AttributeError) as error:
+            logger.debug(
+                "Could not update compaction footer (error_type=%s)",
+                type(error).__name__,
+            )
+
+    async def start():
+        await update("🧠 Nexo is summarizing the conversation...")
+
+    async def end(succeeded):
+        await update(
+            "🧠 Conversation history summarized"
+            if succeeded
+            else "⚠️ Conversation summarization failed"
+        )
+
+    return start, end
+
+
 @dataclass(slots=True)
 class QueuedLLMRequest:
     context: object
@@ -54,6 +84,7 @@ class AgentOrchestrator(commands.Cog):
         self._queue_status_lock = asyncio.Lock()
         self._llm_warmup_task: asyncio.Task | None = None
         self._llm_warmup_started = False
+        self._compaction_tasks: dict[tuple[int, int | None], asyncio.Task] = {}
 
     async def cog_load(self):
         # Ensure queue and lock exist on bot
@@ -100,12 +131,49 @@ class AgentOrchestrator(commands.Cog):
         logger.info("Agent Orchestrator Worker started.")
 
     async def cog_unload(self):
-        if self.worker_task:
-            self.worker_task.cancel()
-        if self._mcp_refresh_task:
-            self._mcp_refresh_task.cancel()
-        if self._llm_warmup_task:
-            self._llm_warmup_task.cancel()
+        tasks = [
+            task
+            for task in (
+                self.worker_task,
+                self._mcp_refresh_task,
+                self._llm_warmup_task,
+            )
+            if task
+        ]
+        tasks.extend(self._compaction_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._compaction_tasks.clear()
+
+    def _schedule_compaction(self, user_id, channel_id, *, on_start, on_end):
+        """Run at most one summary per conversation within this bot process."""
+        key = (user_id, channel_id)
+        existing = self._compaction_tasks.get(key)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(
+            check_and_trigger_rolling_summary(
+                user_id,
+                ai_client,
+                channel_id=channel_id,
+                on_compaction_start=on_start,
+                on_compaction_end=on_end,
+            )
+        )
+        self._compaction_tasks[key] = task
+
+        def finished(completed):
+            if self._compaction_tasks.get(key) is completed:
+                del self._compaction_tasks[key]
+            if not completed.cancelled() and completed.exception() is not None:
+                logger.error(
+                    "Background compaction failed (error_type=%s)",
+                    type(completed.exception()).__name__,
+                )
+
+        task.add_done_callback(finished)
+        return task
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -303,66 +371,19 @@ class AgentOrchestrator(commands.Cog):
                                 f"Sent response (length: {len(reply)} chars, {footer_text})"
                             )
 
-                            # Live Footer Compaction Update (Opsi B)
-                            base_footer = footer_text
-
-                            async def on_compaction_start(
-                                ctx_obj=ctx_obj, base_footer=base_footer
-                            ):
-                                try:
-                                    embed.set_footer(  # noqa: B023
-                                        text=f"{base_footer} • 🧠 Nexo is summarizing the conversation..."
-                                    )
-                                    if is_interaction and hasattr(  # noqa: B023
-                                        ctx_obj,
-                                        "edit_original_response",
-                                    ):
-                                        await ctx_obj.edit_original_response(
-                                            embed=embed  # noqa: B023
-                                        )
-                                    elif sent_msg and hasattr(sent_msg, "edit"):  # noqa: B023
-                                        await sent_msg.edit(embed=embed)  # noqa: B023
-                                except Exception as cb_err:  # noqa: BLE001
-                                    logger.debug(
-                                        f"Failed to update compaction start footer: {cb_err}"
-                                    )
-
-                            async def on_compaction_end(
-                                succeeded: bool,
-                                ctx_obj=ctx_obj,
-                                base_footer=base_footer,
-                            ):
-                                try:
-                                    embed.set_footer(  # noqa: B023
-                                        text=(
-                                            f"{base_footer} • 🧠 Conversation history summarized"
-                                            if succeeded
-                                            else f"{base_footer} • ⚠️ Conversation summarization failed"
-                                        )
-                                    )
-                                    if is_interaction and hasattr(  # noqa: B023
-                                        ctx_obj,
-                                        "edit_original_response",
-                                    ):
-                                        await ctx_obj.edit_original_response(
-                                            embed=embed  # noqa: B023
-                                        )
-                                    elif sent_msg and hasattr(sent_msg, "edit"):  # noqa: B023
-                                        await sent_msg.edit(embed=embed)  # noqa: B023
-                                except Exception as cb_err:  # noqa: BLE001
-                                    logger.debug(
-                                        f"Failed to update compaction end footer: {cb_err}"
-                                    )
-
                             if request_kind == "chat":
-                                asyncio.create_task(
-                                    check_and_trigger_rolling_summary(
-                                        user_id,
-                                        ai_client,
-                                        channel_id=getattr(channel, "id", None),
-                                        on_compaction_start=on_compaction_start,
-                                        on_compaction_end=on_compaction_end,
-                                    )
+                                on_start, on_end = _compaction_callbacks(
+                                    ctx_obj=ctx_obj,
+                                    sent_msg=sent_msg,
+                                    embed=embed,
+                                    base_footer=footer_text,
+                                    is_interaction=is_interaction,
+                                )
+                                self._schedule_compaction(
+                                    user_id,
+                                    getattr(channel, "id", None),
+                                    on_start=on_start,
+                                    on_end=on_end,
                                 )
 
                     except discord.NotFound, discord.HTTPException:
