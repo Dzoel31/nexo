@@ -41,7 +41,7 @@ def inference_footer(usage, elapsed_s):
 def token_details(usage):
     telemetry = usage.get("inference", {})
     requests = telemetry.get("requests", [])
-    embed = discord.Embed(title="📊 Detail token", color=discord.Color.blue())
+    embed = discord.Embed(title="📊 Token usage", color=discord.Color.blue())
     if requests:
         last = requests[-1]
         limit = telemetry["context_window"]
@@ -51,26 +51,26 @@ def token_details(usage):
         lines = [
             f"Input: {_number(last['input_tokens'], last['input_estimated'])}",
             f"Output: {_number(last['output_tokens'], last['output_estimated'])}",
-            f"Context setelah generasi: {context}",
-            f"Input dari cache: {_number(last['cached_tokens'])}",
+            f"Context: {context}",
+            f"Cached input: {_number(last['cached_tokens'])}",
         ]
         if last["cached_tokens"] is not None:
             lines.append(
-                f"Input tanpa cache: {last['input_tokens'] - last['cached_tokens']:,}"
+                f"Uncached input: {last['input_tokens'] - last['cached_tokens']:,}"
             )
-        embed.add_field(name="Request terakhir", value="\n".join(lines), inline=False)
+        embed.add_field(name="Latest request", value="\n".join(lines), inline=False)
     else:
         embed.add_field(
-            name="Request terakhir",
-            value="Rincian konteks tidak tersedia untuk respons ini.",
+            name="Latest request",
+            value="Unavailable",
             inline=False,
         )
     embed.add_field(
-        name="Penggunaan seluruh turn",
+        name="Turn total",
         value=(
             f"Total input: {_number(usage.get('prompt_tokens'), any(r['input_estimated'] for r in requests))}\n"
             f"Total output: {_number(usage.get('completion_tokens'), any(r['output_estimated'] for r in requests))}\n"
-            f"Jumlah request: {len(requests) if requests else 'Unavailable'}"
+            f"Requests: {len(requests) if requests else 'Unavailable'}"
         ),
         inline=False,
     )
@@ -84,12 +84,6 @@ def token_details(usage):
             ),
             inline=False,
         )
-    embed.description = (
-        "Context adalah kondisi request terakhir sebelum compaction, bukan total seluruh request "
-        "atau jaminan ukuran request berikutnya.\n"
-        "≈ menandakan estimasi. Token cache tetap termasuk konteks. "
-        "Total input menghitung ulang konteks pada setiap request."
-    )
     return embed
 
 
@@ -100,7 +94,7 @@ class InferenceDetailsView(discord.ui.View):
         self.message = None
 
     @discord.ui.button(
-        label="Detail token", emoji="📊", style=discord.ButtonStyle.secondary
+        label="Token details", emoji="📊", style=discord.ButtonStyle.secondary
     )
     async def details(
         self, interaction: discord.Interaction, button: discord.ui.Button

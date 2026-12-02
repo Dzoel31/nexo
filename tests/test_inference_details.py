@@ -49,8 +49,8 @@ def test_tool_usage_is_cumulative_but_context_uses_only_final_request():
     assert "3,116" not in footer
     details = token_details(usage).to_dict()
     assert "Input: 1,601" in details["fields"][0]["value"]
-    assert "Input dari cache: 1,512" in details["fields"][0]["value"]
-    assert "Input tanpa cache: 89" in details["fields"][0]["value"]
+    assert "Cached input: 1,512" in details["fields"][0]["value"]
+    assert "Uncached input: 89" in details["fields"][0]["value"]
     assert "Total input: 3,116" in details["fields"][1]["value"]
     assert details["fields"][2]["value"] == "1. 1,515 / 13\n2. 1,601 / 45"
 
@@ -124,7 +124,7 @@ def test_missing_cache_is_not_displayed_as_zero_and_zero_usage_is_preserved():
     assert counts.prompt_tokens == counts.completion_tokens == 0
     assert not counts.requests[0]["input_estimated"]
     details = token_details({"inference": counts.snapshot()})
-    assert "Input dari cache: Unavailable" in details.fields[0].value
+    assert "Cached input: Unavailable" in details.fields[0].value
     assert "Context unavailable" in inference_footer({}, 1)
 
 

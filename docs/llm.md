@@ -146,7 +146,8 @@ terakhir. Input/output yang tidak dilaporkan provider diestimasi per request
 dan ditandai pada rincian; cache yang tidak dilaporkan ditulis unavailable,
 bukan nol. Token cache tetap termasuk konteks.
 
-Tombol **📊 Detail token** di bawah embed membuka rincian ephemeral hanya untuk
+Tombol **📊 Token details** di bawah embed membuka statistik berbahasa Inggris
+tanpa paragraf penjelasan, melalui respons ephemeral hanya untuk
 penekannya: input/output/cache request terakhir serta total input/output dan
 jumlah request pada turn tersebut. Total input tetap dijumlahkan lintas request
 untuk statistik penggunaan; bukan ukuran context window. Context menunjukkan
