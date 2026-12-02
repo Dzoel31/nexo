@@ -31,7 +31,7 @@ ai_client = AsyncOpenAI(
 
 
 async def warm_up_llm() -> bool:
-    """Run a tiny inference request to load the configured model into its runtime."""
+    """Run a inference request to load the configured model into its runtime."""
     started_at = time.perf_counter()
     timeout = min(settings.LLM_REQUEST_TIMEOUT_SECONDS, 150.0)
 
@@ -39,8 +39,11 @@ async def warm_up_llm() -> bool:
         client = ai_client.with_options(timeout=timeout, max_retries=0)
         await client.chat.completions.create(
             model=LLM_MODEL_NAME,
-            messages=[{"role": "user", "content": "Reply with OK."}],
-            max_completion_tokens=1,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "Reply with OK."},
+            ],
+            max_completion_tokens=50,
             temperature=0,
             reasoning_effort="none",
         )
@@ -49,6 +52,11 @@ async def warm_up_llm() -> bool:
             "LLM inference warm-up failed (model=%s, error_type=%s)",
             LLM_MODEL_NAME,
             type(error).__name__,
+        )
+        logger.warning(
+            "LLM inference warm-up failed (model=%s, error=%s)",
+            LLM_MODEL_NAME,
+            error,
         )
         return False
 
