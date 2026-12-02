@@ -79,8 +79,8 @@ dan tidak bergantung pada endpoint `/health` khusus llama.cpp.
 Setelah Discord bot siap, Nexo juga mengirim satu inference warm-up dengan prompt
 system Nexo dan batas 50 token keluaran. Ini membantu provider memuat model sebelum
 permintaan pengguna pertama. Warm-up berjalan sekali per proses, memakai lock
-LLM agar tidak bersamaan dengan pekerjaan antrean, dan hanya mencatat jenis
-error jika gagal. Request kecil ini dapat tetap dihitung sebagai penggunaan
+LLM agar tidak bersamaan dengan pekerjaan antrean, dan mencatat jenis serta
+teks error jika gagal, sesuai konfigurasi debugging warm-up saat ini. Request kecil ini dapat tetap dihitung sebagai penggunaan
 provider. Warm-up startup tidak mencegah model dimuat ulang jika provider
 melepasnya setelah idle.
 
