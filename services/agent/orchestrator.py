@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import discord
 
@@ -27,6 +28,30 @@ from utils.metrics import LLM_REQUEST_DURATION, LLM_REQUESTS
 
 logger = logging.getLogger("agent_orchestrator")
 WIB = timezone(timedelta(hours=7))
+
+
+def _write_context_diagnostic(payload: dict) -> None:
+    """Temporarily capture the messages sent to the provider for reproduction."""
+    directory = Path(__file__).resolve().parents[2] / "audit" / "llm-context"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / (
+            f"{payload['captured_at'].replace(':', '-')}_"
+            f"channel-{payload['channel_id']}_"
+            f"conversation-{payload['conversation_id']}_"
+            f"iteration-{payload['iteration']}.txt"
+        )
+        snapshot = {
+            **payload,
+            "messages": [_message_payload(message) for message in payload["messages"]],
+        }
+        path.write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError, TypeError, ValueError:
+        logger.exception("Could not save inference context diagnostic")
+    else:
+        logger.info("Inference context diagnostic saved (path=%s)", path)
 
 
 async def _run_tool_handler(bot, tool_name: str, arguments: dict, ctx_obj) -> str:
@@ -445,6 +470,22 @@ async def process_with_mcp_tools(
                 context_window,
                 MAX_COMPLETION_TOKENS,
             )
+
+            # Temporary diagnostics: snapshot after trimming, before the API call.
+            diagnostic = {
+                "captured_at": datetime.now(WIB).isoformat(timespec="microseconds"),
+                "conversation_id": str(conv.id),
+                "channel_id": channel_id,
+                "user_id": user_id,
+                "model": LLM_MODEL_NAME,
+                "iteration": iteration + 1,
+                "context_window": context_window,
+                "history_budget": history_budget,
+                "estimated_prompt_tokens": estimated_prompt_tokens,
+                "tool_count": len(kwargs.get("tools", [])),
+                "messages": messages,
+            }
+            await asyncio.to_thread(_write_context_diagnostic, diagnostic)
 
             inference_started = time.perf_counter()
             try:
