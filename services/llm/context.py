@@ -9,10 +9,12 @@ from db.models import MessageRole
 from db.repositories.conversation import (
     _compact_conversation,
     _with_context_data,
+    persist_conversation_turn,
     persist_message,
 )
 from schemas.llm.conversation import LLMMessagePayload
 from services.llm.token_counter import count_token, get_context_budget
+from services.llm.turns import canonical_user_content, complete_turns, role_of
 
 logger = logging.getLogger("chat_repository")
 
@@ -27,6 +29,27 @@ async def save_message(
     if token_count is None:
         token_count = await count_token(content)
     return await persist_message(conversation_id, role, content, token_count)
+
+
+async def commit_conversation_turn(turn, assistant_message_id=None):
+    await persist_conversation_turn(turn, assistant_message_id)
+
+
+async def _canonical_rows(messages):
+    rows = []
+    for message in messages:
+        row = dict(message)
+        role = role_of(row)
+        if role not in {"system", "user", "assistant", "tool"}:
+            raise ValueError(f"Unsupported persisted message role: {role!r}")
+        content = (
+            canonical_user_content(row["content"]) if role == "user" else row["content"]
+        )
+        if content != row["content"] or row["token_count"] <= 0:
+            row["token_count"] = await count_token(content)
+        row["content"] = content
+        rows.append(row)
+    return rows
 
 
 async def get_conversation_context(
@@ -65,29 +88,30 @@ async def get_conversation_context(
         if not sorted_messages:
             return summary, [], current_tokens
         recent_selected = []
-        for msg in reversed(sorted_messages):
-            msg_tok = (
-                msg["token_count"]
-                if msg["token_count"] > 0
-                else await count_token(msg["content"])
-            )
-            if current_tokens + msg_tok <= history_budget:
-                recent_selected.append((msg, msg_tok))
-                current_tokens += msg_tok
-            else:
+        turns = complete_turns(await _canonical_rows(sorted_messages))
+        for turn in reversed(turns):
+            turn_tokens = sum(message["token_count"] for message in turn)
+            if current_tokens + turn_tokens > history_budget:
                 break
-        recent_selected.reverse()
+            recent_selected.append(turn)
+            current_tokens += turn_tokens
+        recent_selected = [
+            message for turn in reversed(recent_selected) for message in turn
+        ]
         payloads = []
-        for msg, _ in recent_selected:
+        for msg in recent_selected:
             raw_role = msg["role"]
             role_str = (
                 raw_role.value if hasattr(raw_role, "value") else str(raw_role)
             ).lower()
             if role_str not in {"system", "user", "assistant", "tool"}:
                 raise ValueError(f"Unsupported persisted message role: {raw_role!r}")
-            payloads.append(
-                LLMMessagePayload(role=role_str, content=msg["content"]).model_dump()
-            )
+            payload = LLMMessagePayload(
+                role=role_str, content=msg["content"]
+            ).model_dump()
+            if msg.get("discord_message_id") is not None:
+                payload["_discord_message_id"] = msg["discord_message_id"]
+            payloads.append(payload)
         logger.info(
             "Context loaded for user %s: %s messages (~%s tokens)",
             user_id,
@@ -115,39 +139,35 @@ async def check_and_trigger_rolling_summary(
         nonlocal end_callback_required
         if not sorted_messages:
             return None
-        msg_tokens = []
+        turns = complete_turns(await _canonical_rows(sorted_messages))
+        if not turns:
+            return None
         (
             _context_window,
             compaction_threshold,
             target_retain_tokens,
         ) = await get_context_budget(1400)
-        total_tokens = 0
-        for msg in sorted_messages:
-            token_total = (
-                msg["token_count"]
-                if msg["token_count"] > 0
-                else await count_token(msg["content"])
-            )
-            msg_tokens.append((msg, token_total))
-            total_tokens += token_total
-        if total_tokens < compaction_threshold:
+        turn_tokens = [
+            sum(message["token_count"] for message in turn) for turn in turns
+        ]
+        if sum(turn_tokens) < compaction_threshold:
             return None
         retained_tokens = 0
-        split_index = len(sorted_messages)
-        for i in range(len(msg_tokens) - 1, -1, -1):
-            _, token_total = msg_tokens[i]
-            if retained_tokens + token_total <= target_retain_tokens:
-                retained_tokens += token_total
-                split_index = i
-            else:
+        split_index = len(turns)
+        for i in range(len(turns) - 1, -1, -1):
+            if retained_tokens + turn_tokens[i] > target_retain_tokens:
                 break
+            retained_tokens += turn_tokens[i]
+            split_index = i
         to_summarize = []
         summary_input_tokens = 0
-        for message, token_total in msg_tokens[:split_index]:
-            if summary_input_tokens + token_total > compaction_threshold:
+        for turn, tokens in zip(
+            turns[:split_index], turn_tokens[:split_index], strict=True
+        ):
+            if summary_input_tokens + tokens > compaction_threshold:
                 break
-            to_summarize.append(message)
-            summary_input_tokens += token_total
+            to_summarize.extend(turn)
+            summary_input_tokens += tokens
         if not to_summarize:
             return None
         if callable(on_compaction_start):

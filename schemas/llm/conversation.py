@@ -1,6 +1,19 @@
 """LLM conversation payload contracts."""
 
+from dataclasses import dataclass
+from uuid import UUID
+
 from pydantic import BaseModel, Field
+
+
+@dataclass(frozen=True)
+class PendingConversationTurn:
+    conversation_id: UUID
+    user_content: str
+    assistant_content: str
+    user_tokens: int
+    assistant_tokens: int
+    source_message_id: int | None = None
 
 
 class LLMMessagePayload(BaseModel):

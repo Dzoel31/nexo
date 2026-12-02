@@ -27,7 +27,7 @@ async def test_rolling_summary_uses_configured_inference_model(monkeypatch):
     monkeypatch.setattr(
         context,
         "get_context_budget",
-        AsyncMock(return_value=(8192, 3, 1)),
+        AsyncMock(return_value=(8192, 4, 0)),
     )
 
     async def compact_conversation(_user_id, _channel_id, compact):
@@ -66,7 +66,7 @@ async def test_rolling_summary_uses_configured_inference_model(monkeypatch):
 )
 async def test_unusable_summary_preserves_messages(monkeypatch, content, reason):
     monkeypatch.setattr(
-        context, "get_context_budget", AsyncMock(return_value=(8192, 3, 1))
+        context, "get_context_budget", AsyncMock(return_value=(8192, 4, 0))
     )
     rows = [
         {"id": "u1", "role": "user", "content": "question", "token_count": 2},

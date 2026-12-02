@@ -194,6 +194,52 @@ async def persist_message(
         )
 
 
+async def persist_conversation_turn(turn, assistant_message_id=None):
+    """Commit both delivered messages atomically, with their Discord origins."""
+    now = datetime.now(UTC)
+    values = []
+    for index, (role, content, tokens, origin) in enumerate(
+        [
+            (
+                MessageRole.USER,
+                turn.user_content,
+                turn.user_tokens,
+                turn.source_message_id,
+            ),
+            (
+                MessageRole.ASSISTANT,
+                turn.assistant_content,
+                turn.assistant_tokens,
+                assistant_message_id,
+            ),
+        ]
+    ):
+        payload = MessageCreate(role=role, content=content, token_count=tokens)
+        values.append(
+            {
+                "id": uuid.uuid7(),
+                "conv": turn.conversation_id,
+                "role": role.name,
+                "content": payload.content,
+                "tokens": payload.token_count,
+                "origin": origin if isinstance(origin, int) else None,
+                "created": now + timedelta(microseconds=index),
+            }
+        )
+    async with async_session() as session, session.begin():
+        await session.execute(
+            text("""
+            INSERT INTO messages (id,conversation_id,role,content,token_count,discord_message_id,created_at)
+            VALUES (:id,:conv,:role,:content,:tokens,:origin,:created)
+        """),
+            values,
+        )
+        await session.execute(
+            text("UPDATE conversations SET updated_at=:now WHERE id=:id"),
+            {"now": now, "id": turn.conversation_id},
+        )
+
+
 async def reset_conversation_history(user_id: int, channel_id: int | None):
     """Delete one user's conversation and summary for the selected channel."""
     async with async_session() as session:
@@ -258,10 +304,10 @@ async def _with_context_data(user_id: int, channel_id: int | None, consume):
                 return None, [], 0
 
         msgs_sql = text("""
-            SELECT id, role, content, token_count, created_at
+            SELECT id, role, content, token_count, created_at, discord_message_id
             FROM messages
             WHERE conversation_id = :conv_id
-            ORDER BY created_at ASC
+            ORDER BY created_at ASC, id ASC
         """)
         msgs_res = await session.execute(msgs_sql, {"conv_id": conv_id})
         return await consume(conv_row["summary"], msgs_res.mappings().all())
@@ -286,10 +332,10 @@ async def _compact_conversation(user_id: int, channel_id: int | None, compact):
 
         conv_id = conv_row["id"]
         msgs_sql = text("""
-            SELECT id, role, content, token_count, created_at
+            SELECT id, role, content, token_count, created_at, discord_message_id
             FROM messages
             WHERE conversation_id = :conv_id
-            ORDER BY created_at ASC
+            ORDER BY created_at ASC, id ASC
         """)
         msgs_res = await session.execute(msgs_sql, {"conv_id": conv_id})
         result = await compact(conv_row, msgs_res.mappings().all())
