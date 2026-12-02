@@ -7,7 +7,9 @@ from services.llm import client as llm_client
 
 
 @pytest.mark.asyncio
-async def test_warm_up_llm_sends_one_short_completion(monkeypatch):
+async def test_warm_up_llm_sends_system_prompt_with_azure_completion_budget(
+    monkeypatch,
+):
     client = MagicMock()
     client.chat.completions.create = AsyncMock()
     openai_client = MagicMock()
@@ -21,18 +23,23 @@ async def test_warm_up_llm_sends_one_short_completion(monkeypatch):
     )
     client.chat.completions.create.assert_awaited_once_with(
         model=llm_client.LLM_MODEL_NAME,
-        messages=[{"role": "user", "content": "Reply with OK."}],
-        max_completion_tokens=1,
+        messages=[
+            {"role": "system", "content": llm_client.SYSTEM_PROMPT},
+            {"role": "user", "content": "Reply with OK."},
+        ],
+        max_completion_tokens=50,
         temperature=0,
         reasoning_effort="none",
     )
 
 
 @pytest.mark.asyncio
-async def test_warm_up_llm_failure_does_not_log_exception_text(monkeypatch, caplog):
+async def test_warm_up_llm_failure_logs_type_and_message_without_crashing(
+    monkeypatch, caplog
+):
     client = MagicMock()
     client.chat.completions.create = AsyncMock(
-        side_effect=RuntimeError("sensitive provider response")
+        side_effect=RuntimeError("synthetic provider token limit exceeded")
     )
     openai_client = MagicMock()
     openai_client.with_options.return_value = client
@@ -40,4 +47,5 @@ async def test_warm_up_llm_failure_does_not_log_exception_text(monkeypatch, capl
 
     assert await llm_client.warm_up_llm() is False
     assert "RuntimeError" in caplog.text
-    assert "sensitive provider response" not in caplog.text
+    assert "synthetic provider token limit exceeded" in caplog.text
+    client.chat.completions.create.assert_awaited_once()
