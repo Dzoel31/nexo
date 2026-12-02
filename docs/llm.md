@@ -2,9 +2,8 @@
 
 Percakapan dapat dimulai dengan mention atau `/ask`. Nexo memeriksa kesehatan provider LLM, menaruh pertanyaan ke `message_queue`, lalu memberi tahu posisi antrean jika ada permintaan lain. Satu worker mengambil item antrean dan memakai lock bot agar pemrosesan berjalan teratur.
 
-Saat worker mulai menangani satu permintaan, Nexo menghitung ulang posisi
-permintaan yang tersisa dan memperbarui pesan statusnya. Edit status dijalankan
-berurutan dengan jeda 1,1 detik untuk menghindari burst request ke Discord.
+Posisi antrean adalah snapshot saat permintaan diterima. Worker mengubah
+status permintaan aktif menjadi thinking tanpa memperbarui posisi pesan lain.
 Untuk `/summarize`, log mencatat jumlah pesan yang diminta dan diperiksa,
 perkiraan token seluruh cakupan, budget input aman, jumlah pesan utuh yang
 dimasukkan, serta token aktual dari provider jika tersedia. Jika batas konteks
@@ -24,7 +23,7 @@ sequenceDiagram
 
     User->>Discord: Mention atau /ask
     Discord->>Queue: Simpan pertanyaan
-    Agent->>DB: Ambil riwayat dan simpan pesan user
+    Agent->>DB: Ambil riwayat turn lengkap
     Agent->>LLM: Kirim prompt, konteks, dan function tools
     alt Model meminta tool
         LLM-->>Agent: Tool call + argumen
@@ -33,8 +32,9 @@ sequenceDiagram
         Agent->>LLM: Kirim hasil tool
     end
     LLM-->>Agent: Jawaban akhir
-    Agent->>DB: Simpan jawaban dan token usage
-    Agent-->>Discord: Embed respons Nexo
+    Agent-->>Discord: Kirim jawaban lengkap sebagai embed/file
+    Discord-->>Agent: Pengiriman berhasil
+    Agent->>DB: Simpan user dan assistant dalam satu transaksi
 ```
 
 Model memilih tool berdasarkan intent. Misalnya, pertanyaan tentang anggota voice channel dapat memanggil `list_voice_channel_members`, sedangkan permintaan membuat event dapat memanggil `schedule_discord_event`. Beberapa tool dalam satu putaran LLM dapat diminta sekaligus. Nexo mengeksekusi panggilan yang bersebelahan secara paralel hanya jika tool tersebut secara eksplisit ditandai read-only. Tool yang mengubah data dan tool MCP tanpa metadata read-only tetap dijalankan berurutan sesuai urutan panggilan model.
@@ -77,9 +77,63 @@ Status provider memanggil endpoint `/models` melalui library `openai` /
 dan tidak bergantung pada endpoint `/health` khusus llama.cpp.
 
 Setelah Discord bot siap, Nexo juga mengirim satu inference warm-up dengan prompt
-tetap dan batas satu token keluaran. Ini membantu provider memuat model sebelum
+system Nexo dan batas 50 token keluaran. Ini membantu provider memuat model sebelum
 permintaan pengguna pertama. Warm-up berjalan sekali per proses, memakai lock
 LLM agar tidak bersamaan dengan pekerjaan antrean, dan hanya mencatat jenis
 error jika gagal. Request kecil ini dapat tetap dihitung sebagai penggunaan
 provider. Warm-up startup tidak mencegah model dimuat ulang jika provider
 melepasnya setelah idle.
+
+
+## Riwayat, compaction, dan pengiriman jawaban
+
+Pesan pengguna asli dan jawaban final disimpan sebagai satu turn setelah
+pengiriman Discord berhasil. Snapshot percakapan grup hanya digunakan untuk
+inference saat itu. ID pesan asal dipakai untuk menghindari pengulangan sumber
+yang sama antara riwayat database dan snapshot. Pesan status thinking, antrean,
+dan cooldown milik bot tidak dimasukkan; teks embed jawaban Nexo dibaca sebagai
+isi percakapan. Pembacaan snapshot dibatasi maksimal 50 pesan untuk memilih
+hingga 10 pesan yang relevan.
+
+Riwayat dipilih dan dipangkas per turn utuh. Rangkaian tool call dan hasilnya
+pada request aktif tetap dipertahankan. Pembaca riwayat lama mengekstrak pesan
+asli dari wrapper Nexo yang dikenal tanpa menulis ulang atau mereset database.
+Riwayat lama yang tidak memiliki ID asal belum bisa dideduplikasi berdasarkan
+ID; sesi baru atau reset eksplisit pengguna memberikan pemetaan ID lengkap.
+
+Compaction berjalan di background dengan maksimal satu task per pasangan
+pengguna/channel dalam satu proses. Summary kosong, tidak valid, terpotong,
+atau gagal tidak menghapus pesan. Summary valid dan penghapusan pesan yang
+memang diringkas dilakukan dalam satu transaksi. Pengendalian task ini tidak
+memberikan koordinasi lintas instance bot. Callback footer terikat pada
+respons asal dan menjaga embed lanjutan serta attachment.
+
+| Panjang jawaban penuh | Pengiriman |
+| --- | --- |
+| ≤ 4.096 karakter | Satu embed |
+| > 4.096 hingga 5.000 karakter | Dua embed dalam satu pesan |
+| > 5.000 karakter | Pratinjau dan file Markdown lengkap |
+
+Nama attachment adalah `nexo-response-YYYYMMDD-HHMMSS.md`, memakai waktu WIB.
+File dibuat di memori, tanpa file sementara di disk, dan buffer ditutup setelah
+pengiriman selesai atau gagal. File yang sudah diunggah tetap berada di Discord.
+Setiap deskripsi embed dibatasi 4.096 karakter; seluruh teks embed termasuk
+judul/footer harus muat dalam 6.000 karakter. Pembagian menjaga code fence;
+jika overhead format tidak muat, Nexo memakai jalur attachment lengkap.
+
+Sebelum memakai versi ini pada database yang sudah ada, jalankan migrasi:
+
+```powershell
+uv run alembic upgrade head
+```
+
+Migrasi menambahkan kolom nullable `messages.discord_message_id` tanpa
+menghapus atau mereset percakapan lama.
+
+## Diagnostik sementara
+
+`LLM_CONTEXT_DIAGNOSTICS` default `false`. Untuk reproduksi E2E, set `true`
+sebelum menjalankan Nexo. Snapshot messages setelah trimming ditulis ke
+`audit/llm-context/*.txt`; isinya mencakup percakapan lengkap. Folder diabaikan
+Git. Matikan kembali setelah pengujian; pencatatan ini sementara dan akan
+dihapus setelah verifikasi E2E selesai.

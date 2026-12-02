@@ -21,6 +21,7 @@ Gunakan ID Snowflake Discord untuk pengaturan channel dan role.
 | `DATABASE_URL` | URL PostgreSQL, misalnya `postgresql+asyncpg://user:password@localhost:5432/nexo_db`. |
 | `LLM_BASE_URL` | Base URL API OpenAI-compatible. Azure: `https://<resource>.services.ai.azure.com/openai/v1`; LiteLLM standar: `http://litellm-gateway:4000/v1`; LiteLLM di balik prefix gateway: `https://<host>/gateway` atau `https://<host>/gateway/v1`. Jangan tambahkan `/model/info` atau query string. |
 | `LLM_API_KEY` | Kunci autentikasi provider LLM atau gateway. Kosongkan hanya jika provider memang mengizinkan akses tanpa kunci. |
+| `LLM_CONTEXT_DIAGNOSTICS` | Diagnostik sementara berisi messages lengkap ke audit/llm-context. Default false; aktifkan hanya untuk reproduksi. |
 | `LLM_REQUEST_TIMEOUT_SECONDS` | Timeout per request inference LLM. Default `180` detik. |
 | `LLM_JOB_TIMEOUT_SECONDS` | Batas total waktu satu pekerjaan AI di antrean, termasuk beberapa panggilan inference. Default `600` detik. |
 | `LLM_MAX_RETRIES` | Jumlah retry otomatis SDK LLM untuk gangguan sementara. Default `2`. |

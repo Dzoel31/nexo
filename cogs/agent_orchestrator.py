@@ -33,21 +33,31 @@ from services.llm.discord_summary import (
 )
 from services.llm.token_counter import count_token
 from services.mcp.client import get_tools_from_mcp_server
+from utils.discord_responses import build_response
 
 logger = logging.getLogger("agent_orchestrator")
 
 
-def _compaction_callbacks(*, ctx_obj, sent_msg, embed, base_footer, is_interaction):
+def _compaction_callbacks(
+    *, ctx_obj, sent_msg, base_footer, is_interaction, embed=None, embeds=None
+):
     """Bind footer updates to the delivered response, independent of the worker loop."""
-    response_embed = embed.copy()
+    response_embeds = [
+        item.copy() for item in (embeds if embeds is not None else [embed])
+    ]
 
     async def update(note):
-        response_embed.set_footer(text=f"{base_footer} • {note}")
+        response_embeds[0].set_footer(text=f"{base_footer} • {note}")
+        payload = (
+            {"embed": response_embeds[0]}
+            if len(response_embeds) == 1
+            else {"embeds": response_embeds}
+        )
         try:
             if sent_msg is not None and hasattr(sent_msg, "edit"):
-                await sent_msg.edit(embed=response_embed)
+                await sent_msg.edit(**payload)
             elif is_interaction:
-                await ctx_obj.edit_original_response(embed=response_embed)
+                await ctx_obj.edit_original_response(**payload)
         except (discord.HTTPException, AttributeError) as error:
             logger.debug(
                 "Could not update compaction footer (error_type=%s)",
@@ -348,39 +358,38 @@ class AgentOrchestrator(commands.Cog):
                             footer_text = f"⚡ {elapsed_s:.2f}s • Nexo KSM AIoT"
 
                         if reply:
-                            safe_reply = reply[:4096]
-                            embed = discord.Embed(
-                                title="✨ Nexo Response",
-                                description=safe_reply,
-                                color=discord.Color.blue(),
-                            )
-                            embed.set_footer(text=footer_text)
-
+                            response = build_response(reply, footer_text)
                             sent_msg = None
                             if is_expired:
-                                sent_msg = await channel.send(
-                                    content=f"<@{user_id}> Sorry for the long wait! Here is your response:",
-                                    embed=embed,
-                                )
+                                with response.payload() as payload:
+                                    sent_msg = await channel.send(
+                                        content=f"<@{user_id}> Sorry for the long wait! Here is your response:",
+                                        **payload,
+                                    )
                             else:
                                 try:
                                     if is_interaction:
-                                        sent_msg = await ctx_obj.edit_original_response(
-                                            content=None, embed=embed
-                                        )
-                                    else:
-                                        if wait_msg:
-                                            sent_msg = await wait_msg.edit(
-                                                content=None, embed=embed
+                                        with response.payload(edit=True) as payload:
+                                            sent_msg = (
+                                                await ctx_obj.edit_original_response(
+                                                    content=None, **payload
+                                                )
                                             )
-                                        else:
+                                    elif wait_msg:
+                                        with response.payload(edit=True) as payload:
+                                            sent_msg = await wait_msg.edit(
+                                                content=None, **payload
+                                            )
+                                    else:
+                                        with response.payload() as payload:
                                             sent_msg = await channel.send(
-                                                content=f"<@{user_id}>", embed=embed
+                                                content=f"<@{user_id}>", **payload
                                             )
                                 except discord.NotFound, discord.HTTPException:
-                                    sent_msg = await channel.send(
-                                        content=f"<@{user_id}>", embed=embed
-                                    )
+                                    with response.payload() as payload:
+                                        sent_msg = await channel.send(
+                                            content=f"<@{user_id}>", **payload
+                                        )
 
                             logger.info(
                                 f"Sent response (length: {len(reply)} chars, {footer_text})"
@@ -395,8 +404,8 @@ class AgentOrchestrator(commands.Cog):
                                 on_start, on_end = _compaction_callbacks(
                                     ctx_obj=ctx_obj,
                                     sent_msg=sent_msg,
-                                    embed=embed,
-                                    base_footer=footer_text,
+                                    embeds=response.embeds,
+                                    base_footer=response.embeds[0].footer.text,
                                     is_interaction=is_interaction,
                                 )
                                 self._schedule_compaction(
@@ -408,7 +417,9 @@ class AgentOrchestrator(commands.Cog):
 
                     except discord.NotFound, discord.HTTPException:
                         if reply:
-                            await channel.send(f"<@{user_id}> {reply}")
+                            await channel.send(
+                                f"<@{user_id}> I could not deliver the complete response. Please try again."
+                            )
                     except Exception as e:
                         logger.error(  # noqa: G201
                             f"Unexpected error while processing AI request for user {user_id}: {e}",
